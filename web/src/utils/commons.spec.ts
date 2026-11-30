@@ -1998,6 +1998,12 @@ describe("Commons Utility Functions", () => {
   });
 
   describe("deleteDashboardById", () => {
+    beforeEach(() => {
+      vi.mocked(dashboardService.get_Dashboard).mockResolvedValue({
+        data: { version: 8, v8: { version: 8, tabs: [] } },
+      } as AxiosResponse);
+    });
+
     it("should delete dashboard and update store", async () => {
       const dashboardId = "dashboard-1";
       const folderId = "test-folder";

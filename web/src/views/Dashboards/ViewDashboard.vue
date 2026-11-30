@@ -583,6 +583,31 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
           </template>
         </OBanner>
 
+        <OBanner
+          v-if="pendingMetricAlertSync && !isEditingLayout"
+          variant="warning"
+          dense
+          inline-actions
+          class="mx-page-edge mt-2 shrink-0"
+          data-test="dashboard-metric-alert-sync-warning"
+        >
+          {{
+            t("dashboard.metricAlertSyncAfterSave", { message: raw(pendingMetricAlertSync.error) })
+          }}
+          <template #actions>
+            <OButton
+              variant="outline"
+              size="sm"
+              :loading="isSyncingMetricAlerts"
+              :disabled="isSyncingMetricAlerts || isSavingLayout"
+              data-test="dashboard-metric-alert-sync-retry"
+              @click="retryMetricAlertSync"
+            >
+              {{ t("common.retry") }}
+            </OButton>
+          </template>
+        </OBanner>
+
         <RenderDashboardCharts
           :frame="false"
           :class="store.state.printMode ? '' : 'min-h-0 flex-1'"
@@ -614,6 +639,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
           @refresh="loadDashboard"
           @refreshPanelRequest="refreshPanelRequest"
           @openEditLayout="openLayoutConfig"
+          @editMetricColors="openMetricColors"
           :showTabs="true"
           :forceLoad="store.state.printMode"
           :searchType="searchType"
@@ -635,6 +661,19 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
           :layout="selectedPanelConfig.data.layout"
           @save:layout="savePanelLayout"
           @close="selectedPanelConfig.show = false"
+        />
+
+        <ValueMappingPopUp
+          v-if="metricColorsPanel"
+          :open="true"
+          :value-mapping="metricColorsPanel.config.mappings ?? []"
+          :percentage-preset-unit="metricColorsPanel.config.unit"
+          :show-metric-alert="true"
+          :metric-alert="metricColorsPanel.config.metric_alert"
+          :metric-alert-panel="metricColorsPanel"
+          :metric-alert-context="metricColorsContext"
+          @close="metricColorsPanel = null"
+          @save="saveMetricColors"
         />
 
         <ScheduledDashboards
@@ -776,6 +815,7 @@ import {
   DASHBOARD_FRESH_ON_OPEN,
 } from "@/composables/dashboard/dashboardFreshOnOpen";
 import PanelLayoutSettings from "./PanelLayoutSettings.vue";
+import ValueMappingPopUp from "@/components/dashboards/addPanel/ValueMappingPopUp.vue";
 import OButton from "@/lib/core/Button/OButton.vue";
 import OBanner from "@/lib/feedback/Banner/OBanner.vue";
 import OButtonGroup from "@/lib/core/Button/OButtonGroup.vue";
@@ -789,13 +829,22 @@ import OBadge from "@/lib/core/Badge/OBadge.vue";
 import OSeparator from "@/lib/core/Separator/OSeparator.vue";
 import ODialog from "@/lib/overlay/Dialog/ODialog.vue";
 import { useLayoutEditDraft } from "@/composables/dashboard/useLayoutEditDraft";
+import type {
+  MetricAlertConfig,
+  MetricAlertContext,
+} from "@/composables/dashboard/metricAlert.types";
+import {
+  hasMetricAlertConfig,
+  metricAlertSyncPending,
+  syncDashboardMetricAlerts,
+} from "@/utils/dashboard/metricAlerts";
 import { hasPanelDraft } from "@/composables/dashboard/usePanelDraft";
 import { useEditorDraftIds } from "@/composables/useEditorDraft";
 import { draftSignOutForced } from "@/utils/drafts/draftSession";
 import EditorDraftDot from "@/components/common/drafts/EditorDraftDot.vue";
 import { useDraftLabel } from "@/components/common/drafts/useDraftLabel";
 import { useLoading } from "@/composables/useLoading";
-import { isEqual } from "lodash-es";
+import { cloneDeep, isEqual } from "lodash-es";
 import { panelRefreshTargets } from "@/utils/dashboard/convertCustomChartData";
 import { getUUID } from "@/utils/zincutils";
 import { createDashboardsContextProvider, contextRegistry } from "@/composables/contextProviders";
@@ -885,6 +934,7 @@ export default defineComponent({
     DeployMarkersUnavailable,
     ScheduledDashboards,
     PanelLayoutSettings,
+    ValueMappingPopUp,
     DashboardJsonEditor,
     OButton,
     OButtonGroup,
@@ -1083,6 +1133,10 @@ export default defineComponent({
       data: null,
       show: false,
     });
+    const metricColorsPanel = ref<{
+      config: { mappings?: unknown[]; unit?: string; metric_alert?: MetricAlertConfig };
+    } | null>(null);
+    const metricColorsContext = ref<MetricAlertContext | null>(null);
 
     // selected tab
     const selectedTabId: any = ref(route.query.tab ?? null);
@@ -1523,6 +1577,9 @@ export default defineComponent({
       onApply: () => renderDashboardChartsRef.value?.syncGridToLayout?.(),
     });
     const isEditingLayout = layoutDraft.isEditing;
+    watch(isEditingLayout, (editing) => {
+      if (!editing) metricColorsPanel.value = null;
+    });
     const layoutChangeCount = layoutDraft.changeCount;
     const canUndoLayout = layoutDraft.canUndo;
     const canRedoLayout = layoutDraft.canRedo;
@@ -1535,6 +1592,30 @@ export default defineComponent({
     };
 
     const onLayoutChange = () => {
+      layoutDraft.record();
+    };
+
+    const openMetricColors = (selection: MetricAlertContext | string) => {
+      const id = typeof selection === "string" ? selection : selection.id;
+      const panel = getPanelFromTab(selectedTabId.value, id);
+      if (!isEditingLayout.value) return;
+      if (isSavingLayout.value) {
+        showErrorNotification(t("dashboard.valueMappingWaitForSave"));
+        return;
+      }
+      if (!panel || panel.type !== "metric" || !panel.config) {
+        showErrorNotification(t("dashboard.panelDraft.panelMissingOnSave"));
+        return;
+      }
+      metricColorsPanel.value = panel;
+      metricColorsContext.value = typeof selection === "string" ? null : selection;
+    };
+
+    const saveMetricColors = (mappings: unknown[], alert?: MetricAlertConfig) => {
+      if (!metricColorsPanel.value || !isEditingLayout.value) return;
+      metricColorsPanel.value.config.mappings = mappings;
+      if (alert) metricColorsPanel.value.config.metric_alert = alert;
+      metricColorsPanel.value = null;
       layoutDraft.record();
     };
 
@@ -1557,14 +1638,112 @@ export default defineComponent({
     // Set when the edit-mode Save lost a conflict, so Discard can resolve that conflict too.
     let layoutSaveConflicted = false;
 
+    const metricAlertSyncs = ref<
+      Record<
+        string,
+        {
+          org: string;
+          dashboardId: string;
+          folderId: string;
+          data: Parameters<typeof syncDashboardMetricAlerts>[2];
+          error: string;
+        }
+      >
+    >({});
+    const isSyncingMetricAlerts = ref(false);
+    const metricAlertSyncKey = (org: string, dashboardId: string) =>
+      JSON.stringify([org, dashboardId]);
+    const currentMetricAlertSyncKey = computed(() =>
+      metricAlertSyncKey(
+        store.state.selectedOrganization?.identifier ?? "",
+        String(route.query.dashboard ?? ""),
+      ),
+    );
+    const pendingMetricAlertSync = computed(
+      () => metricAlertSyncs.value[currentMetricAlertSyncKey.value],
+    );
+    watch(
+      () => [
+        store.state.selectedOrganization?.identifier,
+        route.query.dashboard,
+        route.query.folder,
+        currentDashboardData.data,
+      ],
+      ([org, dashboardId, folderId, data]) => {
+        if (!org || !dashboardId || !data) return;
+        const key = metricAlertSyncKey(String(org), String(dashboardId));
+        if (
+          !metricAlertSyncs.value[key] &&
+          metricAlertSyncPending(String(org), String(dashboardId))
+        ) {
+          metricAlertSyncs.value[key] = {
+            org: String(org),
+            dashboardId: String(dashboardId),
+            folderId: String(folderId ?? "default"),
+            data,
+            error: t("dashboard.metricAlertSyncRetryNeeded"),
+          };
+        }
+      },
+      { immediate: true },
+    );
+
+    const runMetricAlertSync = async (key: string) => {
+      const pending = metricAlertSyncs.value[key];
+      if (!pending || isSyncingMetricAlerts.value) return;
+      isSyncingMetricAlerts.value = true;
+      try {
+        await syncDashboardMetricAlerts(
+          pending.org,
+          pending.dashboardId,
+          pending.data,
+          pending.folderId,
+        );
+        if (metricAlertSyncs.value[key] === pending) delete metricAlertSyncs.value[key];
+      } catch (error: unknown) {
+        const detail = error as { response?: { data?: { message?: string } }; message?: string };
+        pending.error =
+          detail?.response?.data?.message ||
+          detail?.message ||
+          t("dashboard.metricAlertSyncUnknownError");
+      } finally {
+        isSyncingMetricAlerts.value = false;
+      }
+    };
+
+    const retryMetricAlertSync = () => {
+      if (!isEditingLayout.value) void runMetricAlertSync(currentMetricAlertSyncKey.value);
+    };
+
     const saveLayout = async () => {
-      if (!layoutDraft.isDirty.value || isSavingLayout.value) return;
+      if (
+        !layoutDraft.isDirty.value ||
+        isSavingLayout.value ||
+        isSyncingMetricAlerts.value ||
+        metricColorsPanel.value
+      )
+        return;
+      const org = store.state.selectedOrganization.identifier;
+      const dashboardId = String(route.query.dashboard);
+      const savedFolderId = String(route.query.folder ?? "default");
+      const data = cloneDeep(currentDashboardData.data);
       isSavingLayout.value = true;
       try {
         // saveDashboardData owns the toast and the 409 path; a failed save keeps the draft.
         const saved = await renderDashboardChartsRef.value?.saveDashboardData?.execute?.();
-        if (saved) layoutDraft.finish();
-        else if (hasUnsavedConflict.value) layoutSaveConflicted = true;
+        if (saved) {
+          layoutDraft.finish();
+          const key = metricAlertSyncKey(org, dashboardId);
+          if (!hasMetricAlertConfig(data) && !metricAlertSyncs.value[key]) return;
+          metricAlertSyncs.value[key] = {
+            org,
+            dashboardId,
+            folderId: savedFolderId,
+            data,
+            error: "",
+          };
+          await runMetricAlertSync(key);
+        } else if (hasUnsavedConflict.value) layoutSaveConflicted = true;
       } finally {
         isSavingLayout.value = false;
       }
@@ -3106,6 +3285,13 @@ export default defineComponent({
       handleEmittedData,
       config,
       openLayoutConfig,
+      openMetricColors,
+      saveMetricColors,
+      metricColorsPanel,
+      metricColorsContext,
+      pendingMetricAlertSync,
+      isSyncingMetricAlerts,
+      retryMetricAlertSync,
       selectedPanelConfig,
       savePanelLayout,
       renderDashboardChartsRef,

@@ -445,6 +445,14 @@ pub struct QueryCondition {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     /// Match returned PromQL series by presence without separate value thresholds.
     pub promql_rule_mode: bool,
+    /// Evaluate each PromQL series' latest unfiltered sample; does not enable per-series alerts.
+    /// Applies to threshold-based PromQL, not `promql_rule_mode`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dashboard_metric_last: bool,
+    /// Integer seconds or ordered units (e.g. "30s", "1h30m"); "0" or omission is automatic.
+    /// Only for `dashboard_metric_last`; explicit steps have a one-second minimum.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dashboard_metric_step: Option<String>,
 
     /// Aggregation configuration for "custom" query type.
     pub aggregation: Option<Aggregation>,
@@ -710,6 +718,8 @@ impl From<meta_alerts::QueryCondition> for QueryCondition {
             promql_warning_value: value.promql_warning_value,
             promql_multi_alert: value.promql_multi_alert,
             promql_rule_mode: value.promql_rule_mode,
+            dashboard_metric_last: value.dashboard_metric_last,
+            dashboard_metric_step: value.dashboard_metric_step,
             aggregation: value.aggregation.map(|a| a.into()),
             vrl_function: value.vrl_function,
             search_event_type: value.search_event_type.map(|t| t.into()),
@@ -933,6 +943,8 @@ impl From<QueryCondition> for meta_alerts::QueryCondition {
             promql_warning_value: value.promql_warning_value,
             promql_multi_alert: value.promql_multi_alert,
             promql_rule_mode: value.promql_rule_mode,
+            dashboard_metric_last: value.dashboard_metric_last,
+            dashboard_metric_step: value.dashboard_metric_step,
             aggregation: value.aggregation.map(|a| a.into()),
             vrl_function: value.vrl_function,
             search_event_type: value.search_event_type.map(|t| t.into()),
@@ -1586,6 +1598,8 @@ mod tests {
             promql_warning_value: None,
             promql_multi_alert: false,
             promql_rule_mode: false,
+            dashboard_metric_last: false,
+            dashboard_metric_step: None,
             aggregation: None,
             vrl_function: None,
             search_event_type: None,
@@ -1613,6 +1627,8 @@ mod tests {
             promql_warning_value: None,
             promql_multi_alert: true,
             promql_rule_mode: false,
+            dashboard_metric_last: false,
+            dashboard_metric_step: None,
             aggregation: None,
             vrl_function: None,
             search_event_type: None,
@@ -1639,6 +1655,8 @@ mod tests {
             promql_warning_value: None,
             promql_multi_alert: false,
             promql_rule_mode: false,
+            dashboard_metric_last: false,
+            dashboard_metric_step: None,
             aggregation: None,
             vrl_function: None,
             search_event_type: None,
@@ -1671,6 +1689,8 @@ mod tests {
             promql_warning_value: None,
             promql_multi_alert: false,
             promql_rule_mode: false,
+            dashboard_metric_last: false,
+            dashboard_metric_step: None,
             aggregation: None,
             vrl_function: Some("fn".to_string()),
             search_event_type: None,
@@ -1911,5 +1931,28 @@ mod tests {
         let meta = meta_alerts::QueryCondition::from(api);
         assert!(meta.promql_rule_mode);
         assert!(meta.promql_condition.is_none());
+    }
+
+    #[test]
+    fn dashboard_metric_last_round_trips_and_defaults_off() {
+        let body = serde_json::json!({"type": "promql", "promql": "up"});
+        let old: QueryCondition = serde_json::from_value(body.clone()).unwrap();
+        assert!(!old.dashboard_metric_last);
+        assert!(
+            serde_json::to_value(old)
+                .unwrap()
+                .get("dashboard_metric_last")
+                .is_none()
+        );
+        let mut body = body;
+        body["dashboard_metric_last"] = serde_json::json!(true);
+        body["dashboard_metric_step"] = serde_json::json!("1m");
+        let api: QueryCondition = serde_json::from_value(body).unwrap();
+        let meta = meta_alerts::QueryCondition::from(api);
+        assert!(meta.dashboard_metric_last);
+        assert!(!meta.multi_alert_enabled());
+        let response = serde_json::to_value(QueryCondition::from(meta)).unwrap();
+        assert_eq!(response["dashboard_metric_last"], true);
+        assert_eq!(response["dashboard_metric_step"], "1m");
     }
 }

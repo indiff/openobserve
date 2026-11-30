@@ -680,7 +680,7 @@ async fn query_range(
             }
         },
     };
-    let mut step = match req.step {
+    let step = match req.step {
         None => 0,
         Some(v) => match parse_milliseconds(&v) {
             Ok(v) => (v * 1_000) as i64,
@@ -707,12 +707,7 @@ async fn query_range(
         )
             .into_response();
     }
-    if step == 0 {
-        step = promql::round_step((end - start) / promql::MAX_DATA_POINTS);
-    }
-    if step < promql::micros(promql::MINIMAL_INTERVAL) {
-        step = promql::micros(promql::MINIMAL_INTERVAL);
-    }
+    let step = promql::range_query_step(start, end, step);
 
     let timeout = search_timeout(req.timeout);
 

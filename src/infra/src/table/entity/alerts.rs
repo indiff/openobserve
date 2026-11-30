@@ -33,6 +33,8 @@ pub struct Model {
     /// the feature, which is the same as `false`.
     pub query_promql_multi_alert: Option<bool>,
     pub query_promql_rule_mode: Option<bool>,
+    pub query_dashboard_metric_last: Option<bool>,
+    pub query_dashboard_metric_step: Option<String>,
     pub query_vrl_function: Option<String>,
     pub query_search_event_type: Option<i16>,
     pub query_multi_time_range: Option<Json>,
@@ -149,6 +151,8 @@ mod tests {
             query_aggregation: None,
             query_promql_multi_alert: None,
             query_promql_rule_mode: None,
+            query_dashboard_metric_last: None,
+            query_dashboard_metric_step: None,
             query_vrl_function: None,
             query_search_event_type: None,
             query_multi_time_range: None,

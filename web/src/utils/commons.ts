@@ -48,6 +48,13 @@ import {
   getVariablesReferencedInQueries,
 } from "@/utils/dashboard/variables/variablesUtils";
 import { buildVariablesDependencyGraph } from "@/utils/dashboard/variables/variablesDependencyUtils";
+import {
+  hasMetricAlertConfig,
+  metricAlertSyncPending,
+  setMetricAlertSyncPending,
+  syncDashboardMetricAlerts,
+  validateDashboardMetricAlerts,
+} from "@/utils/dashboard/metricAlerts";
 
 let moment: any;
 let momentInitialized = false;
@@ -721,7 +728,12 @@ export const updateDashboard = async (
   currentDashboardData: any,
   folderId: any,
   hash?: string,
+  skipMetricAlertSync = false,
 ) => {
+  const hasMetricAlerts =
+    hasMetricAlertConfig(currentDashboardData) ||
+    hasMetricAlertConfig(loadedDashboardVersions.get(String(dashboardId))?.snapshot);
+  if (hasMetricAlerts) validateDashboardMetricAlerts(currentDashboardData);
   // Every panel deletion path ends here, so a deleted panel never lingers in an annotation source.
   pruneAnnotationSourcePanels(currentDashboardData);
   const isObject = !!currentDashboardData && typeof currentDashboardData === "object";
@@ -729,16 +741,26 @@ export const updateDashboard = async (
   const body = isObject
     ? { ...toRaw(currentDashboardData), updatedAt: Date.now() * 1000 }
     : currentDashboardData;
-  const res = await dashboardService.save(
-    org,
-    dashboardId,
-    body,
-    folderId,
-    hash ??
-      (isObject ? staleDashboardHashes.get(toRaw(currentDashboardData)) : undefined) ??
-      unresolvedDashboardConflicts.get(String(dashboardId))?.hash ??
-      store.state.organizationData.allDashboardListHash[dashboardId],
-  );
+  const pendingBeforeSave = hasMetricAlerts && metricAlertSyncPending(org, String(dashboardId));
+  if (hasMetricAlerts) setMetricAlertSyncPending(org, String(dashboardId), true);
+  let res;
+  try {
+    res = await dashboardService.save(
+      org,
+      dashboardId,
+      body,
+      folderId,
+      hash ??
+        (isObject ? staleDashboardHashes.get(toRaw(currentDashboardData)) : undefined) ??
+        unresolvedDashboardConflicts.get(String(dashboardId))?.hash ??
+        store.state.organizationData.allDashboardListHash[dashboardId],
+    );
+  } catch (error) {
+    if (hasMetricAlerts && !pendingBeforeSave) {
+      setMetricAlertSyncPending(org, String(dashboardId), false);
+    }
+    throw error;
+  }
   if (isObject) staleDashboardHashes.delete(toRaw(currentDashboardData));
   clearUnresolvedDashboardConflict(dashboardId);
 
@@ -748,8 +770,25 @@ export const updateDashboard = async (
     folderId,
   );
 
-  await retrieveAndStoreDashboardData(store, dashboardId, folderId, apiResponse);
+  const savedDashboard = await retrieveAndStoreDashboardData(
+    store,
+    dashboardId,
+    folderId,
+    apiResponse,
+  );
   await getAllDashboards(store, folderId, true);
+
+  if (hasMetricAlerts && !skipMetricAlertSync) {
+    try {
+      await syncDashboardMetricAlerts(org, dashboardId, savedDashboard, folderId);
+    } catch (error) {
+      throw new Error(
+        gt("dashboard.metricAlertSyncAfterSave", {
+          message: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    }
+  }
 
   return res;
 };
@@ -1067,7 +1106,21 @@ export const dedupeDashboardIds = (dashboardJson: any): boolean => {
   return fixedPanelIds || fixedLayoutIds;
 };
 
+export const prepareMetricAlertsForDashboardDeletion = async (
+  store: any,
+  dashboardId: string,
+  folderId: string,
+) => {
+  const org = store.state.selectedOrganization.identifier;
+  const response = await dashboardService.get_Dashboard(org, dashboardId, folderId);
+  const dashboard = convertDashboardSchemaVersion(response.data[`v${response.data.version}`]);
+  if (hasMetricAlertConfig(dashboard)) {
+    await syncDashboardMetricAlerts(org, dashboardId, { tabs: [] });
+  }
+};
+
 export const deleteDashboardById = async (store: any, dashboardId: any, folderId: any) => {
+  await prepareMetricAlertsForDashboardDeletion(store, dashboardId, folderId);
   // Delete the dashboard using the dashboardService
   await dashboardService.delete(store.state.selectedOrganization.identifier, dashboardId, folderId);
 

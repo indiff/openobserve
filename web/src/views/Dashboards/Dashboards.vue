@@ -638,6 +638,7 @@ import {
   loadDashboardsByFolderId,
   getDashboard,
   getFoldersList,
+  prepareMetricAlertsForDashboardDeletion,
 } from "../../utils/commons";
 import { dashboardsByFolderQuery } from "@/services/dashboards.queries";
 import { reportsQuery } from "@/services/reports.queries";
@@ -1991,6 +1992,11 @@ export default defineComponent({
           else idsByFolder.set(folderId, [id]);
         }
 
+        for (const [folderId, ids] of idsByFolder) {
+          for (const id of ids) {
+            await prepareMetricAlertsForDashboardDeletion(store, id, folderId);
+          }
+        }
         const responses = await Promise.all(
           [...idsByFolder].map(([folderId, ids]) =>
             dashboardService.bulkDelete(

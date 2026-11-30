@@ -911,6 +911,10 @@ async fn prepare_alert(
     }
     alert.org_id = org_id.to_string();
     alert.normalize_promql_rule_mode();
+    if let Some(step) = alert.query_condition.dashboard_metric_step.as_deref() {
+        super::parse_dashboard_metric_step(step)
+            .map_err(|error| AlertError::InvalidCondition(error.to_string()))?;
+    }
     if alert.query_condition.query_type == QueryType::PromQL
         && !alert.query_condition.promql_rule_mode
         && alert.query_condition.promql_condition.is_none()
@@ -3012,6 +3016,7 @@ impl AlertExt for Alert {
         (start_time, end_time): (Option<i64>, i64),
         trace_id: Option<String>,
     ) -> Result<TriggerEvalResults, anyhow::Error> {
+        super::dashboard_metric_guard::validate(self).await?;
         if self.is_real_time {
             self.query_condition.evaluate_realtime(row).await
         } else if self.query_condition.query_type == config::meta::alerts::QueryType::Slo {

@@ -1781,6 +1781,17 @@ describe("PanelContainer", () => {
         expect(wrapper.find('[data-test="dashboard-panel-drag"]').exists()).toBe(true);
       });
 
+      it("offers metric color editing in layout edit mode", async () => {
+        wrapper = createWrapper(
+          { layoutMode: "edit", data: { ...mockPanelData, type: "metric", config: {} } },
+          menuStubs,
+        );
+        const action = wrapper.findComponent('[data-test="dashboard-edit-metric-colors"]');
+        expect(action.exists()).toBe(true);
+        action.vm.$emit("select");
+        expect(wrapper.emitted("onEditMetricColors")?.[0]).toEqual([mockPanelData.id]);
+      });
+
       it("drops the hover controls and refresh from the bar in edit mode so the title keeps the room", async () => {
         wrapper = createWrapper({ layoutMode: "edit" });
         wrapper.vm.isCurrentlyHoveredPanel = true;

@@ -20,6 +20,7 @@ import { createRouter, createWebHistory, type Router } from "vue-router";
 import i18n from "@/locales";
 
 vi.mock("@/utils/commons", () => ({
+  prepareMetricAlertsForDashboardDeletion: vi.fn().mockResolvedValue(undefined),
   deleteDashboardById: vi.fn(),
   deleteFolderById: vi.fn(),
   evictDashboardsFromCache: vi.fn(),

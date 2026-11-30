@@ -164,6 +164,15 @@ pub fn micros(t: Duration) -> i64 {
         .expect("BUG: time value is too large to fit in i64")
 }
 
+pub fn range_query_step(start: i64, end: i64, step: i64) -> i64 {
+    let step = if step == 0 {
+        round_step((end - start) / MAX_DATA_POINTS)
+    } else {
+        step
+    };
+    step.max(micros(MINIMAL_INTERVAL))
+}
+
 pub fn round_step(mut step: i64) -> i64 {
     // align step to seconds
     let second = micros(Duration::from_secs(1));
@@ -216,6 +225,14 @@ pub fn adjust_start_end(start: i64, end: i64, step: i64) -> (i64, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn range_query_step_shares_default_rounding_and_explicit_minimum() {
+        assert_eq!(range_query_step(0, 3_600_000_000, 0), 10_000_000);
+        assert_eq!(range_query_step(0, 1_000, 0), 1_000_000);
+        assert_eq!(range_query_step(0, 3_600_000_000, 500_000), 1_000_000);
+        assert_eq!(range_query_step(0, 3_600_000_000, 30_000_000), 30_000_000);
+    }
 
     fn secs_micros(s: u64) -> i64 {
         micros(Duration::from_secs(s))

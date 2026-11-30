@@ -2296,6 +2296,40 @@ describe("ViewDashboard", () => {
       expect(wrapper.vm.layoutChangeCount).toBe(1);
     });
 
+    it("drafts metric colors and restores them on undo", async () => {
+      await mountDashboard();
+      const panel = wrapper.vm.currentDashboardData.data.tabs[0].panels[0];
+      panel.type = "metric";
+      panel.config = { unit: "percent", mappings: [] };
+      wrapper.vm.enterLayoutEdit();
+      wrapper.vm.openMetricColors("p-1");
+
+      const mappings = [{ type: "gte", value: "90", textColor: "red" }];
+      wrapper.vm.saveMetricColors(mappings);
+      expect(panel.config.mappings).toEqual(mappings);
+      expect(wrapper.vm.layoutChangeCount).toBe(1);
+      expect(mockSaveExecute).not.toHaveBeenCalled();
+
+      wrapper.vm.undoLayout();
+      expect(panel.config.mappings).toEqual([]);
+      wrapper.vm.redoLayout();
+      expect(panel.config.mappings).toEqual(mappings);
+    });
+
+    it("does not save the layout while the color editor is open", async () => {
+      await mountDashboard();
+      const panel = wrapper.vm.currentDashboardData.data.tabs[0].panels[0];
+      panel.type = "metric";
+      panel.config = { unit: "percent", mappings: [] };
+      wrapper.vm.enterLayoutEdit();
+      await dragPanelTo(10);
+      wrapper.vm.openMetricColors("p-1");
+
+      await wrapper.vm.saveLayout();
+      expect(mockSaveExecute).not.toHaveBeenCalled();
+      expect(wrapper.vm.isEditingLayout).toBe(true);
+    });
+
     it("leaves at once when there is nothing to discard", async () => {
       await mountDashboard();
       wrapper.vm.enterLayoutEdit();

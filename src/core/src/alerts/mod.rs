@@ -49,6 +49,7 @@ pub mod auto_investigate_decisions;
 pub mod backfill;
 pub mod composite;
 pub mod composite_graph_lock;
+mod dashboard_metric_guard;
 pub mod derived_streams;
 pub mod destination_usage;
 pub mod destinations;
@@ -226,33 +227,12 @@ impl QueryConditionExt for QueryCondition {
                     promql_critical,
                     self.promql_warning_value,
                 );
-                // Per-series alerts run the raw expression and classify in
-                // Rust, mirroring the SQL multi path dropping its HAVING: with
-                // the threshold baked into the expression, a recovered series
-                // simply stops being returned and could only resolve later via
-                // the reaper timeout, with a NULL value. Single alerts keep the
-                // filtered query.
-                let query = if self.promql_multi_alert {
-                    format!("({v})")
-                } else {
-                    format!(
-                        "({}) {} {}",
-                        v,
-                        match &condition.operator {
-                            &Operator::EqualTo => "==".to_string(),
-                            _ => condition.operator.to_string(),
-                        },
-                        promql_filter
-                    )
-                };
+                let query = promql_alert_query(self, v, condition.operator, promql_filter);
                 let req = promql_service::MetricsQueryRequest {
                     query,
                     start,
                     end,
-                    step: std::cmp::max(
-                        ::promql::micros(::promql::MINIMAL_INTERVAL),
-                        (end - start) / ::promql::MAX_DATA_POINTS,
-                    ),
+                    step: promql_alert_step(self, start, end)?,
                     query_exemplars: false,
                     use_cache: None,
                     search_type: Some(SearchEventType::Alerts),
@@ -297,21 +277,7 @@ impl QueryConditionExt for QueryCondition {
                         "PromQL query returned unexpected (non-matrix) response: {resp:?}"
                     ));
                 };
-                let values: Vec<_> =
-                    value
-                        .iter()
-                        .map(|v| {
-                            let mut val = Map::with_capacity(v.labels.len() + 2);
-                            val.extend(v.labels.iter().map(|label| {
-                                (label.name.to_string(), label.value.to_string().into())
-                            }));
-
-                            let last_sample = v.samples.last().unwrap();
-                            val.insert("_timestamp".to_string(), last_sample.timestamp.into());
-                            val.insert("value".to_string(), last_sample.value.into());
-                            val
-                        })
-                        .collect();
+                let values = promql_alert_rows(&value, self.dashboard_metric_last);
 
                 // Two axes, exactly like aggregation: each SERIES is classified
                 // against the promql condition value, then the SERIES COUNT is
@@ -328,15 +294,8 @@ impl QueryConditionExt for QueryCondition {
                     self.promql_warning_value,
                     trigger_condition,
                 );
-                // Worst series' value, so history reports one coherent
-                // observation rather than a bare series count. Direction is
-                // operator-aware: for `<`/`<=` the worst offender is the MIN.
-                //
-                // KNOWN LIMITATION, single alerts only: their filter is widened
-                // just to the warning level, so a healthy run returns no series
-                // and records actual_value=None — history shows "— → Ok".
-                // Per-series alerts run unfiltered (above) and record the real
-                // healthy reading.
+                // Legacy single-alert queries filter out healthy samples, so their
+                // history has no actual value when every series recovers.
                 eval_results.actual_value = config::meta::alerts::level::worst_observed_value(
                     &series_values,
                     condition.operator,
@@ -2101,6 +2060,117 @@ fn scalar_sql_text(value: &Value) -> String {
     }
 }
 
+fn promql_alert_step(condition: &QueryCondition, start: i64, end: i64) -> anyhow::Result<i64> {
+    if condition.dashboard_metric_last {
+        let requested = condition
+            .dashboard_metric_step
+            .as_deref()
+            .map(parse_dashboard_metric_step)
+            .transpose()?
+            .unwrap_or(0);
+        Ok(::promql::range_query_step(start, end, requested))
+    } else {
+        Ok(std::cmp::max(
+            ::promql::micros(::promql::MINIMAL_INTERVAL),
+            (end - start) / ::promql::MAX_DATA_POINTS,
+        ))
+    }
+}
+
+fn parse_dashboard_metric_step(input: &str) -> anyhow::Result<i64> {
+    let input = input.trim();
+    let invalid = || anyhow::anyhow!("invalid dashboard_metric_step: {input}");
+    if input.is_empty() || !input.is_ascii() {
+        return Err(invalid());
+    }
+    let mut remaining = input;
+    let mut total = 0i64;
+    let mut previous_rank = 8;
+    while !remaining.is_empty() {
+        let digits = remaining.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return Err(invalid());
+        }
+        let amount: i64 = remaining[..digits].parse().map_err(|_| invalid())?;
+        remaining = &remaining[digits..];
+        if remaining.is_empty() {
+            if previous_rank != 8 {
+                return Err(invalid());
+            }
+            total = amount.checked_mul(1_000_000).ok_or_else(invalid)?;
+            break;
+        }
+        let (unit, multiplier, rank) = [
+            ("ms", 1_000, 1),
+            ("s", 1_000_000, 2),
+            ("m", 60_000_000, 3),
+            ("h", 3_600_000_000, 4),
+            ("d", 86_400_000_000, 5),
+            ("w", 604_800_000_000, 6),
+            ("y", 31_536_000_000_000, 7),
+        ]
+        .into_iter()
+        .find(|(unit, ..)| remaining.starts_with(*unit))
+        .ok_or_else(invalid)?;
+        if rank >= previous_rank {
+            return Err(invalid());
+        }
+        previous_rank = rank;
+        total = amount
+            .checked_mul(multiplier)
+            .and_then(|value| total.checked_add(value))
+            .ok_or_else(invalid)?;
+        remaining = &remaining[unit.len()..];
+    }
+    if total > i64::MAX / 4 {
+        return Err(invalid());
+    }
+    Ok(total)
+}
+
+fn promql_alert_query(
+    condition: &QueryCondition,
+    expression: &str,
+    operator: Operator,
+    threshold: f64,
+) -> String {
+    if condition.promql_multi_alert || condition.dashboard_metric_last {
+        format!("({expression})")
+    } else {
+        let op = if operator == Operator::EqualTo {
+            "==".to_string()
+        } else {
+            operator.to_string()
+        };
+        format!("({expression}) {op} {threshold}")
+    }
+}
+
+fn promql_alert_rows(
+    series: &[config::meta::promql::value::RangeValue],
+    latest_unfiltered: bool,
+) -> Vec<Map<String, Value>> {
+    series
+        .iter()
+        .filter_map(|v| {
+            let sample = if latest_unfiltered {
+                v.samples.iter().max_by_key(|s| s.timestamp)?
+            } else {
+                v.samples.last().unwrap()
+            };
+            let mut row = Map::with_capacity(v.labels.len() + 2);
+            row.extend(
+                v.labels
+                    .iter()
+                    .map(|label| (label.name.to_string(), label.value.to_string().into())),
+            );
+            row.insert("_timestamp".to_string(), sample.timestamp.into());
+            row.insert("value".to_string(), sample.value.into());
+            Some(row)
+        })
+        .collect()
+}
+
 fn unsupported_operator(cond: &Condition, field_type: &DataType) -> anyhow::Error {
     anyhow::anyhow!(
         "Column {} has data_type [{field_type}] and it does not supported operator [{:?}]",
@@ -2124,6 +2194,124 @@ mod tests {
     use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
 
     use super::*;
+
+    #[test]
+    fn dashboard_metric_queries_are_unfiltered_without_enabling_multi_alert() {
+        let mut condition = QueryCondition::default();
+        assert_eq!(
+            promql_alert_query(&condition, "up", Operator::EqualTo, 1.0),
+            "(up) == 1"
+        );
+        condition.dashboard_metric_last = true;
+        assert_eq!(
+            promql_alert_query(&condition, "up", Operator::GreaterThan, 80.0),
+            "(up)"
+        );
+        condition.query_type = QueryType::PromQL;
+        assert!(!condition.multi_alert_enabled());
+        condition.dashboard_metric_last = false;
+        condition.promql_multi_alert = true;
+        assert_eq!(
+            promql_alert_query(&condition, "up", Operator::GreaterThan, 80.0),
+            "(up)"
+        );
+    }
+
+    #[test]
+    fn dashboard_metric_step_supports_panel_durations_and_rejects_bad_values() {
+        for (input, micros) in [
+            ("0", 0),
+            ("30", 30_000_000),
+            ("1m", 60_000_000),
+            ("1h30m", 5_400_000_000),
+            ("500ms", 500_000),
+        ] {
+            assert_eq!(parse_dashboard_metric_step(input).unwrap(), micros);
+        }
+        for input in ["", "-1", "1.5", "1m2m", "1m2", "9999999999999999999s"] {
+            assert!(parse_dashboard_metric_step(input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn dashboard_metric_step_is_used_each_time_only_for_opted_in_alerts() {
+        let mut condition = QueryCondition {
+            dashboard_metric_last: true,
+            ..Default::default()
+        };
+        let hour = 3_600_000_000;
+        assert_eq!(promql_alert_step(&condition, 0, hour).unwrap(), 10_000_000);
+        condition.dashboard_metric_step = Some("0".into());
+        assert_eq!(promql_alert_step(&condition, 0, hour).unwrap(), 10_000_000);
+        condition.dashboard_metric_step = Some("500ms".into());
+        assert_eq!(promql_alert_step(&condition, 0, hour).unwrap(), 1_000_000);
+        condition.dashboard_metric_step = Some("1m".into());
+        assert_eq!(promql_alert_step(&condition, 0, hour).unwrap(), 60_000_000);
+        assert_eq!(
+            promql_alert_step(&condition, hour, hour * 2).unwrap(),
+            60_000_000
+        );
+        condition.dashboard_metric_last = false;
+        assert_eq!(promql_alert_step(&condition, 0, hour).unwrap(), hour / 256);
+    }
+
+    #[test]
+    fn dashboard_metric_latest_samples_use_existing_level_and_count_gate() {
+        use config::meta::{
+            alerts::{aggregation_level::evaluate_level_over_items, level::AlertLevel},
+            promql::value::{RangeValue, Sample},
+        };
+        let series = vec![
+            RangeValue {
+                samples: vec![Sample::new(1, 100.0), Sample::new(3, 10.0)],
+                ..Default::default()
+            },
+            RangeValue {
+                samples: vec![Sample::new(5, 95.0), Sample::new(4, 10.0)],
+                ..Default::default()
+            },
+            RangeValue {
+                samples: vec![Sample::new(6, 75.0)],
+                ..Default::default()
+            },
+            RangeValue::default(),
+        ];
+        let rows = promql_alert_rows(&series, true);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["_timestamp"], 3);
+        assert_eq!(rows[0]["value"], 10.0);
+        assert_eq!(rows[1]["_timestamp"], 5);
+        let values: Vec<_> = rows.iter().map(|r| r["value"].as_f64().unwrap()).collect();
+        let mut gate = TriggerCondition {
+            operator: Operator::GreaterThanEquals,
+            threshold: 1,
+            ..Default::default()
+        };
+        let evaluate = |gate: &TriggerCondition| {
+            evaluate_level_over_items(&values, Operator::GreaterThan, 80.0, Some(70.0), gate)
+        };
+        assert_eq!(evaluate(&gate), Some(AlertLevel::Critical));
+        gate.threshold = 2;
+        assert_eq!(evaluate(&gate), Some(AlertLevel::Warning));
+        gate.threshold = 3;
+        assert_eq!(evaluate(&gate), None);
+        let recovered = promql_alert_rows(&series[..1], true);
+        assert_eq!(
+            evaluate_level_over_items(
+                &[recovered[0]["value"].as_f64().unwrap()],
+                Operator::GreaterThan,
+                80.0,
+                None,
+                &TriggerCondition {
+                    operator: Operator::GreaterThanEquals,
+                    threshold: 1,
+                    ..Default::default()
+                },
+            ),
+            None
+        );
+        assert_eq!(promql_alert_rows(&series[..2], false)[1]["value"], 10.0);
+    }
 
     #[test]
     fn a_count_from_a_partial_response_is_refused_unless_its_errors_are_permissible() {

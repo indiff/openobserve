@@ -31,6 +31,9 @@
     <ValueMappingPopUp
       :open="showValueMappingPopUp"
       :value-mapping="JSON.parse(JSON.stringify(dashboardPanelData.data.config.mappings))"
+      :percentage-preset-unit="
+        dashboardPanelData.data.type === 'metric' ? dashboardPanelData.data.config.unit : null
+      "
       @close="showValueMappingPopUp = false"
       @save="saveValueMappingConfig"
     />

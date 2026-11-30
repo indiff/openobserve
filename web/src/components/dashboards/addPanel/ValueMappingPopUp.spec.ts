@@ -15,7 +15,11 @@
 
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { mount, VueWrapper } from "@vue/test-utils";
+import { VueQueryPlugin } from "@tanstack/vue-query";
+import { createStore } from "vuex";
 import ValueMappingPopUp from "@/components/dashboards/addPanel/ValueMappingPopUp.vue";
+import { TEXT_SWATCHES } from "@/composables/dashboard/useColumnFormatting";
+import { resolveMetricValueStyle } from "@/utils/dashboard/tableConfigUtils";
 import i18n from "@/locales";
 
 // Stub ODialog so tests are deterministic (no Portal/Reka teleport)
@@ -98,7 +102,11 @@ describe("ValueMappingPopUp", () => {
         ...props,
       },
       global: {
-        plugins: [i18n],
+        plugins: [
+          i18n,
+          VueQueryPlugin,
+          createStore({ state: { selectedOrganization: { identifier: "" }, zoConfig: {} } }),
+        ],
         stubs: {
           ODialog: ODialogStub,
           VueDraggableNext: {
@@ -118,6 +126,62 @@ describe("ValueMappingPopUp", () => {
   afterEach(() => {
     if (wrapper) wrapper.unmount();
     vi.clearAllMocks();
+  });
+
+  it.each([
+    ["percent", 1],
+    ["percent-1", 100],
+  ])("creates editable percentage color mappings for %s", async (unit, divisor) => {
+    wrapper = createWrapper({ valueMapping: [], percentagePresetUnit: unit });
+    await wrapper.find('[data-test="dashboard-value-mapping-percentage-preset"]').trigger("click");
+
+    const mappings = wrapper.vm.editedValueMapping;
+    const colorOf = (value: number) =>
+      resolveMetricValueStyle(value / divisor, {
+        mappings,
+        unit,
+        customUnit: null,
+        decimals: 2,
+        panelBackground: "",
+      }).textColor;
+    for (const [value, color] of [
+      [0, TEXT_SWATCHES[2]],
+      [70, TEXT_SWATCHES[2]],
+      [75, TEXT_SWATCHES[3]],
+      [80, TEXT_SWATCHES[1]],
+      [90, TEXT_SWATCHES[0]],
+      [100, TEXT_SWATCHES[0]],
+    ] as const) {
+      expect(colorOf(value)).toBe(color);
+    }
+    expect(colorOf(-1)).toBeUndefined();
+    mappings[1].textColor = TEXT_SWATCHES[4];
+    expect(colorOf(75)).toBe(TEXT_SWATCHES[4]);
+    expect(wrapper.find('[data-test="dashboard-value-mapping-percentage-preset"]').exists()).toBe(
+      false,
+    );
+    await wrapper.find('[data-test="o-dialog-stub-primary"]').trigger("click");
+    expect(wrapper.emitted("save")?.[0]?.[0]).toEqual(mappings);
+  });
+
+  it("does not offer the preset for existing mappings or other units", () => {
+    wrapper = createWrapper({ percentagePresetUnit: "percent" });
+    expect(wrapper.find('[data-test="dashboard-value-mapping-percentage-preset"]').exists()).toBe(
+      false,
+    );
+    wrapper.unmount();
+    wrapper = createWrapper({
+      valueMapping: [{ type: "value", value: 0 }],
+      percentagePresetUnit: "percent",
+    });
+    expect(wrapper.find('[data-test="dashboard-value-mapping-percentage-preset"]').exists()).toBe(
+      false,
+    );
+    wrapper.unmount();
+    wrapper = createWrapper({ valueMapping: [], percentagePresetUnit: "bytes" });
+    expect(wrapper.find('[data-test="dashboard-value-mapping-percentage-preset"]').exists()).toBe(
+      false,
+    );
   });
 
   describe("Component Rendering", () => {

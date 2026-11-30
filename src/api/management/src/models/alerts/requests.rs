@@ -715,6 +715,43 @@ mod tests {
             .and_then(|a| a.warning_value))
     }
 
+    #[test]
+    fn dashboard_metric_last_survives_flattened_create_and_update_requests() {
+        let body = serde_json::json!({
+            "name": "metric",
+            "stream_type": "metrics",
+            "stream_name": "cpu",
+            "is_real_time": false,
+            "destinations": ["d"],
+            "query_condition": {
+                "type": "promql",
+                "promql": "cpu",
+                "promql_condition": {"column": "value", "operator": ">", "value": 80},
+                "dashboard_metric_last": true,
+                "dashboard_metric_step": "30s"
+            },
+            "trigger_condition": {
+                "period": 1, "operator": ">=", "threshold": 1,
+                "frequency": 1, "frequency_type": "minutes", "silence": 0
+            }
+        });
+        let create: CreateAlertRequestBody = serde_json::from_value(body.clone()).unwrap();
+        let update: UpdateAlertRequestBody = serde_json::from_value(body).unwrap();
+        let created: meta_alerts::Alert = create.into();
+        let updated: meta_alerts::Alert = update.into();
+        assert!(created.query_condition.dashboard_metric_last);
+        assert!(updated.query_condition.dashboard_metric_last);
+        assert_eq!(
+            created.query_condition.dashboard_metric_step.as_deref(),
+            Some("30s")
+        );
+        assert_eq!(
+            updated.query_condition.dashboard_metric_step.as_deref(),
+            Some("30s")
+        );
+        assert!(!created.query_condition.multi_alert_enabled());
+    }
+
     /// The regression: `serde_json`'s `arbitrary_precision` renders a float as
     /// a magic map, and `CreateAlertRequestBody`'s `#[serde(flatten)]` buffers
     /// the body before the field is read — so a plain `Option<f64>` used to

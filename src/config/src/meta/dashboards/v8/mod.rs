@@ -584,6 +584,8 @@ pub struct PanelConfig {
     table_dynamic_columns: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mappings: Option<Vec<Mapping>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    metric_alert: Option<MetricAlertConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     color: Option<ColorCfg>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -870,6 +872,28 @@ pub struct PanelConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<f64>)]
     y_axis_min_interval: Option<OrdF64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize, ToSchema)]
+pub struct MetricAlertConfig {
+    enabled: bool,
+    #[schema(value_type = f64)]
+    threshold: OrdF64,
+    destinations: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    queries: Option<Vec<MetricAlertQuery>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    period: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize, ToSchema)]
+pub struct MetricAlertQuery {
+    index: usize,
+    promql: String,
+    stream: String,
+    source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    step: Option<String>,
 }
 
 /// Heatmap y buckets: "size" mode is fixed-width, "log" mode one per power of `base` (2 or 10).

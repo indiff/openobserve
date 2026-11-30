@@ -25,10 +25,14 @@ export interface PanelLayoutBox {
 export interface LayoutSnapshot {
   tabOrder: string[];
   layouts: Record<string, Record<string, PanelLayoutBox>>;
+  metricMappings?: Record<string, Record<string, { present: boolean; value?: unknown }>>;
+  metricAlerts?: Record<string, Record<string, { present: boolean; value?: unknown }>>;
 }
 
 interface DraftPanel {
   id: string;
+  type?: string;
+  config?: { mappings?: unknown; metric_alert?: unknown };
   layout?: Partial<PanelLayoutBox> & Record<string, unknown>;
 }
 
@@ -51,16 +55,36 @@ export const takeLayoutSnapshot = (
 ): LayoutSnapshot => {
   const tabs = dashboard?.tabs ?? [];
   const layouts: LayoutSnapshot["layouts"] = {};
+  const metricMappings: NonNullable<LayoutSnapshot["metricMappings"]> = {};
+  const metricAlerts: NonNullable<LayoutSnapshot["metricAlerts"]> = {};
   for (const tab of tabs) {
     const panels: Record<string, PanelLayoutBox> = {};
     for (const panel of tab.panels ?? []) {
+      if (panel?.id && panel.type === "metric" && panel.config) {
+        const present = Object.prototype.hasOwnProperty.call(panel.config, "mappings");
+        const value = panel.config.mappings;
+        (metricMappings[tab.tabId] ??= {})[panel.id] = {
+          present,
+          ...(value === undefined ? {} : { value: JSON.parse(JSON.stringify(value)) }),
+        };
+        const alert = panel.config.metric_alert;
+        (metricAlerts[tab.tabId] ??= {})[panel.id] = {
+          present: Object.prototype.hasOwnProperty.call(panel.config, "metric_alert"),
+          ...(alert === undefined ? {} : { value: JSON.parse(JSON.stringify(alert)) }),
+        };
+      }
       if (!panel?.id || !panel.layout) continue;
       const { x = 0, y = 0, w = 0, h = 0 } = panel.layout;
       panels[panel.id] = { x, y, w, h };
     }
     layouts[tab.tabId] = panels;
   }
-  return { tabOrder: tabs.map((tab) => tab.tabId), layouts };
+  return {
+    tabOrder: tabs.map((tab) => tab.tabId),
+    layouts,
+    ...(Object.keys(metricMappings).length ? { metricMappings } : {}),
+    ...(Object.keys(metricAlerts).length ? { metricAlerts } : {}),
+  };
 };
 
 export const applyLayoutSnapshot = (
@@ -79,11 +103,27 @@ export const applyLayoutSnapshot = (
 
   for (const tab of dashboard.tabs) {
     const saved = snapshot.layouts[tab.tabId];
-    if (!saved) continue;
     for (const panel of tab.panels ?? []) {
-      const box = saved[panel.id];
-      if (!box || !panel.layout) continue;
-      Object.assign(panel.layout, box);
+      const box = saved?.[panel.id];
+      if (box && panel.layout) Object.assign(panel.layout, box);
+      const mappings = snapshot.metricMappings?.[tab.tabId]?.[panel.id];
+      if (mappings && panel.config) {
+        if (mappings.present) {
+          panel.config.mappings =
+            mappings.value === undefined ? undefined : JSON.parse(JSON.stringify(mappings.value));
+        } else {
+          delete panel.config.mappings;
+        }
+        const alert = snapshot.metricAlerts?.[tab.tabId]?.[panel.id];
+        if (alert && panel.config) {
+          if (alert.present) {
+            panel.config.metric_alert =
+              alert.value === undefined ? undefined : JSON.parse(JSON.stringify(alert.value));
+          } else {
+            delete panel.config.metric_alert;
+          }
+        }
+      }
     }
   }
 };

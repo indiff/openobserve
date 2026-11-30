@@ -479,6 +479,19 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
             <template #icon-left><OIcon name="dashboard-customize" size="sm" /></template>
             {{ t("panel.editLayout") }}
           </ODropdownItem>
+          <ODropdownItem
+            v-if="isLayoutEditing && props.data.type === 'metric' && props.data.config"
+            data-test="dashboard-edit-metric-colors"
+            @select="
+              $emit('onEditMetricColors', {
+                ...readMetricColorsContext(),
+                readCurrent: readMetricColorsContext,
+              })
+            "
+          >
+            <template #icon-left><OIcon name="edit" size="sm" /></template>
+            {{ t("dashboard.editValueMapping") }}
+          </ODropdownItem>
           <!-- Only the layout dialog belongs to layout edit mode; every other action saves on its own. -->
           <template v-if="!isLayoutEditing">
             <ODropdownItem
@@ -837,6 +850,7 @@ export default defineComponent({
     "refresh",
     "update:initial-variable-values",
     "onEditLayout",
+    "onEditMetricColors",
     "update:runId",
     "contextmenu",
     "exploreCreateAlert",
@@ -1639,6 +1653,24 @@ export default defineComponent({
       };
     });
 
+    let metricContextLive = true;
+    onBeforeUnmount(() => {
+      metricContextLive = false;
+    });
+    const readMetricColorsContext = () => ({
+      id: props.data.id,
+      metadata: metaData.value,
+      stale:
+        variablesDataUpdated.value ||
+        props.isTimeRangeWaiting ||
+        isPanelLoading.value ||
+        isPartialData.value ||
+        isCachedDataDifferWithCurrentTimeRange.value ||
+        !!errorData.value ||
+        !!props.injectedPanelData ||
+        !metricContextLive,
+    });
+
     // ── Panel hover keyboard shortcuts ────────────────────────────────────
     // Direct keydown listener — avoids ShortcutManager conflicts when many
     // panels are mounted at the same time. Only fires when this panel is hovered.
@@ -1697,6 +1729,7 @@ export default defineComponent({
       panelDoor,
       aiMenuShown,
       props,
+      readMetricColorsContext,
       goToLogsLocked,
       goToLogsLockedReason,
       exemplarsEligible,

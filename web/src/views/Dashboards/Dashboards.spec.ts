@@ -28,6 +28,7 @@ import { deleteDashboardById } from "@/utils/commons";
 import { resetListViewState, useListViewState } from "@/composables/useListViewState";
 
 vi.mock("@/utils/commons", () => ({
+  prepareMetricAlertsForDashboardDeletion: vi.fn().mockResolvedValue(undefined),
   deleteDashboardById: vi.fn().mockResolvedValue({}),
   deleteFolderById: vi.fn().mockResolvedValue({}),
   getAllDashboards: vi.fn().mockResolvedValue([]),

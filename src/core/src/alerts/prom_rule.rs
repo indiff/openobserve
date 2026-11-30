@@ -179,7 +179,7 @@ fn rule_results(
     })
 }
 
-fn referenced_streams(expression: &str) -> anyhow::Result<Vec<String>> {
+pub(super) fn referenced_streams(expression: &str) -> anyhow::Result<Vec<String>> {
     let ast = promql_parser::parser::parse(expression).map_err(|e| anyhow::anyhow!(e))?;
     let mut visitor = ::promql::ast::name_visitor::MetricNameVisitor::new();
     ::promql::ast::visitor::walk_expr(&mut visitor, &ast).map_err(|e| anyhow::anyhow!(e))?;

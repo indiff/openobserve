@@ -690,6 +690,10 @@ pub struct QueryCondition {
     pub promql_multi_alert: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub promql_rule_mode: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dashboard_metric_last: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dashboard_metric_step: Option<String>,
     pub aggregation: Option<Aggregation>,
     #[serde(default)]
     pub vrl_function: Option<String>,
@@ -758,6 +762,7 @@ impl MemorySize for QueryCondition {
             + self.sql.mem_size()
             + self.promql.mem_size()
             + self.promql_condition.mem_size()
+            + self.dashboard_metric_step.mem_size()
             + self.aggregation.mem_size()
             + self.vrl_function.mem_size()
             + self.multi_time_range.mem_size()

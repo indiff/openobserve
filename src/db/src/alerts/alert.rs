@@ -793,6 +793,8 @@ mod tests {
             query_aggregation: None,
             query_promql_multi_alert: None,
             query_promql_rule_mode: None,
+            query_dashboard_metric_last: None,
+            query_dashboard_metric_step: None,
             query_vrl_function: None,
             query_search_event_type: None,
             query_multi_time_range: None,

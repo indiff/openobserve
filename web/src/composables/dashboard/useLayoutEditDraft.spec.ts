@@ -202,6 +202,38 @@ describe("useLayoutEditDraft", () => {
 
     expect(layoutOf(dashboard, "p1")).toMatchObject({ x: 10 });
   });
+
+  it("tracks metric color mappings through undo, redo and discard", () => {
+    const panel = dashboard.tabs![0].panels![0];
+    panel.type = "metric";
+    panel.config = {};
+    draft.start();
+    panel.config.mappings = [{ type: "gte", value: "90", textColor: "red" }];
+    expect(draft.record()).toBe(true);
+
+    draft.undo();
+    expect(panel.config).not.toHaveProperty("mappings");
+    draft.redo();
+    expect(panel.config.mappings).toEqual([{ type: "gte", value: "90", textColor: "red" }]);
+    draft.discard();
+    expect(panel.config).not.toHaveProperty("mappings");
+  });
+
+  it("keeps mapping history independent of later edits", () => {
+    const panel = dashboard.tabs![0].panels![0];
+    panel.type = "metric";
+    panel.config = { mappings: [{ value: "80", textColor: "yellow" }] };
+    draft.start();
+    panel.config.mappings = [{ value: "90", textColor: "red" }];
+    draft.record();
+    panel.config.mappings = [{ value: "95", textColor: "red" }];
+    draft.record();
+
+    draft.undo();
+    expect(panel.config.mappings).toEqual([{ value: "90", textColor: "red" }]);
+    draft.discard();
+    expect(panel.config.mappings).toEqual([{ value: "80", textColor: "yellow" }]);
+  });
 });
 
 describe("layout snapshots", () => {

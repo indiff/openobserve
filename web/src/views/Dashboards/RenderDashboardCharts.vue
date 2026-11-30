@@ -148,6 +148,20 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
             @refresh="refreshDashboard"
             @update:initial-variable-values="updateInitialVariableValues"
             @onEditLayout="openEditLayout"
+            @onEditMetricColors="
+              $emit('editMetricColors', {
+                ...$event,
+                time: hasPanelTime(panels[0])
+                  ? panelTimeValues[panels[0].id]
+                  : selectedDateForViewPanel,
+                readCurrent: () => ({
+                  ...$event.readCurrent(),
+                  time: hasPanelTime(panels[0])
+                    ? panelTimeValues[panels[0].id]
+                    : selectedDateForViewPanel,
+                }),
+              })
+            "
             @contextmenu="$emit('chart:contextmenu', $event)"
             @exploreCreateAlert="$emit('exploreCreateAlert', $event)"
             @exploreAddToDashboard="$emit('exploreAddToDashboard', $event)"
@@ -260,6 +274,20 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
                   @refresh="refreshDashboard"
                   @update:initial-variable-values="updateInitialVariableValues"
                   @onEditLayout="openEditLayout"
+                  @onEditMetricColors="
+                    $emit('editMetricColors', {
+                      ...$event,
+                      time: hasPanelTime(item)
+                        ? panelTimeValues[item.id]
+                        : selectedDateForViewPanel,
+                      readCurrent: () => ({
+                        ...$event.readCurrent(),
+                        time: hasPanelTime(item)
+                          ? panelTimeValues[item.id]
+                          : selectedDateForViewPanel,
+                      }),
+                    })
+                  "
                   @update:runId="updateRunId"
                   @contextmenu="$emit('chart:contextmenu', $event)"
                   @exploreCreateAlert="$emit('exploreCreateAlert', $event)"
@@ -434,6 +462,7 @@ export default defineComponent({
     "searchRequestTraceIds",
     "variablesManagerReady",
     "layoutChange",
+    "editMetricColors",
     "exploreCreateAlert",
     "exploreAddToDashboard",
   ],
@@ -970,6 +999,8 @@ export default defineComponent({
           props.dashboardData.dashboardId,
           props.dashboardData,
           route.query.folder ?? "default",
+          undefined,
+          props.layoutMode === "edit",
         );
 
         showPositiveNotification(t("dashboard.renderDashboardCharts.dashboardUpdatedSuccessfully"));

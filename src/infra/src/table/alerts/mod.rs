@@ -192,6 +192,8 @@ impl TryFrom<alerts::Model> for MetaAlert {
             // keeps its collapsed evaluation.
             promql_multi_alert: value.query_promql_multi_alert.unwrap_or(false),
             promql_rule_mode: value.query_promql_rule_mode.unwrap_or(false),
+            dashboard_metric_last: value.query_dashboard_metric_last.unwrap_or(false),
+            dashboard_metric_step: value.query_dashboard_metric_step,
             aggregation: query_aggregation.map(|a| a.into()),
             vrl_function: value.query_vrl_function,
             search_event_type: query_search_event_type.map(|t| t.into()),
@@ -1185,6 +1187,9 @@ fn update_mutable_fields(
     // opted out and one that predates the feature.
     alert_am.query_promql_multi_alert = Set(promql_multi_alert.then_some(true));
     alert_am.query_promql_rule_mode = Set(alert.query_condition.promql_rule_mode.then_some(true));
+    alert_am.query_dashboard_metric_last =
+        Set(alert.query_condition.dashboard_metric_last.then_some(true));
+    alert_am.query_dashboard_metric_step = Set(alert.query_condition.dashboard_metric_step);
     alert_am.query_slo_condition = Set(query_slo_condition);
     alert_am.slo_id = Set(slo_id);
     alert_am.oncall_team = Set(alert.oncall_team.clone());
@@ -1270,6 +1275,8 @@ pub(super) mod tests {
             query_aggregation: None,
             query_promql_multi_alert: None,
             query_promql_rule_mode: None,
+            query_dashboard_metric_last: None,
+            query_dashboard_metric_step: None,
             query_vrl_function: None,
             query_search_event_type: None,
             query_multi_time_range: None,
@@ -1494,8 +1501,8 @@ pub(super) mod tests {
             slo::condition::{SloAlertKind, SloCondition},
         };
         use sea_orm::{
-            ActiveValue::Set, ColumnTrait, ConnectionTrait, Database, DatabaseConnection,
-            EntityTrait, QueryFilter, Schema,
+            ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, Database,
+            DatabaseConnection, EntityTrait, QueryFilter, Schema,
         };
         use svix_ksuid::{Ksuid, KsuidLike as _};
 
@@ -1798,6 +1805,48 @@ pub(super) mod tests {
             let db = db().await;
             seed_folder(&db, FOLDER_A_PK, ORG, "default").await;
             db
+        }
+
+        #[tokio::test]
+        async fn dashboard_metric_last_survives_database_save_and_load() {
+            let db = db_with_folder().await;
+            let id = alert_id();
+            let mut model = make_model(&id);
+            model.org = ORG.to_string();
+            model.folder_id = FOLDER_A_PK.to_string();
+            let mut alert = config::meta::alerts::alert::Alert::try_from(model.clone()).unwrap();
+            assert!(!alert.query_condition.dashboard_metric_last);
+            alert.query_condition.dashboard_metric_last = true;
+            alert.query_condition.dashboard_metric_step = Some("30s".into());
+            let mut active = alerts::ActiveModel::from(model);
+            super::super::update_mutable_fields(&mut active, alert).unwrap();
+            alerts::Entity::insert(active).exec(&db).await.unwrap();
+            let stored = alerts::Entity::find_by_id(id.clone())
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(stored.query_dashboard_metric_last, Some(true));
+            assert_eq!(stored.query_dashboard_metric_step.as_deref(), Some("30s"));
+            let mut loaded = config::meta::alerts::alert::Alert::try_from(stored.clone()).unwrap();
+            assert!(loaded.query_condition.dashboard_metric_last);
+            assert_eq!(
+                loaded.query_condition.dashboard_metric_step.as_deref(),
+                Some("30s")
+            );
+            assert!(!loaded.query_condition.multi_alert_enabled());
+            loaded.query_condition.dashboard_metric_last = false;
+            loaded.query_condition.dashboard_metric_step = None;
+            let mut active = alerts::ActiveModel::from(stored);
+            super::super::update_mutable_fields(&mut active, loaded).unwrap();
+            active.update(&db).await.unwrap();
+            let stored = alerts::Entity::find_by_id(id)
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(stored.query_dashboard_metric_last, None);
+            assert_eq!(stored.query_dashboard_metric_step, None);
         }
 
         // ---------- B3: excluding the alert being edited ------------------
