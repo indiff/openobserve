@@ -82,6 +82,8 @@ jobs:
           npm ci
           npm run build
           zip -r openobserve-ui.zip dist
+          mkdir -p /opt/dist
+          cp -r dist/* /opt/dist/
 
       - name: Install Protoc for linux
         if: contains(matrix.arch, 'x86_64-unknown-linux') || contains(matrix.arch, 'linux-musl')
