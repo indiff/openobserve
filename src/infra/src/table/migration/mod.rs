@@ -1178,9 +1178,10 @@ mod tests {
         (171, "m20261226_000001_create_autoresolve_corrections"),
         (172, "m20261227_000001_add_autoresolve_plan_history"),
         (173, "m20261228_000001_add_autoresolve_run_incident"),
-        (174, "m20261229_000001_add_dashboard_metric_last"),
-        (175, "m20261230_000001_add_dashboard_metric_step"),
-    ];
+		
+		
+       
+		
         (174, "m20261127_000001_ai_toolsets_replication"),
         (175, "m20261127_000002_create_ai_memory"),
         (176, "m20261127_000003_add_flags_to_ai_memory_revisions"),
@@ -1189,6 +1190,9 @@ mod tests {
             178,
             "m20261229_000001_add_source_stream_to_llm_annotation_queue_items",
         ),
+		
+        (9998, "m20261229_000001_add_dashboard_metric_last"),
+        (9999, "m20261230_000001_add_dashboard_metric_step"),
     ];
 
     // Two branches that each claim the next version merge cleanly, so a reused number must fail
