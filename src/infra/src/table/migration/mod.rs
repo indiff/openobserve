@@ -1191,8 +1191,8 @@ mod tests {
             "m20261229_000001_add_source_stream_to_llm_annotation_queue_items",
         ),
 		
-        (9998, "m20261229_000001_add_dashboard_metric_last"),
-        (9999, "m20261230_000001_add_dashboard_metric_step"),
+        (179, "m20261229_000001_add_dashboard_metric_last"),
+        (180, "m20261230_000001_add_dashboard_metric_step"),
     ];
 
     // Two branches that each claim the next version merge cleanly, so a reused number must fail
