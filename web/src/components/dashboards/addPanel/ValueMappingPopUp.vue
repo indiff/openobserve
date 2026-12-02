@@ -31,16 +31,6 @@
     @click:primary="applyValueMapping"
     data-test="dashboard-value-mapping-popup"
   >
-    <OButton
-      v-if="canAddPercentagePreset"
-      variant="outline"
-      size="sm"
-      class="mb-4"
-      data-test="dashboard-value-mapping-percentage-preset"
-      @click="addPercentagePreset"
-    >
-      {{ t("dashboard.valueMappingPercentagePreset") }}
-    </OButton>
     <div class="mb-4">
       <ValueMappingList
         v-model="editedValueMapping"
@@ -72,7 +62,7 @@
           :label="t('dashboard.metricAlertThreshold')"
           :help-text="
             t(
-              percentagePresetUnit === 'percent-1'
+              metricAlertUnit === 'percent-1'
                 ? 'dashboard.metricAlertThresholdPercentHelp'
                 : 'dashboard.metricAlertThresholdHelp',
             )
@@ -133,7 +123,6 @@ import { destinationsQuery } from "@/services/alert_destination.queries";
 import { metricAlertSnapshot } from "@/utils/dashboard/metricAlertSnapshot";
 import ValueMappingList from "./ValueMappingList.vue";
 import { valueMappingPatternErrors } from "./valueMappingErrors";
-import { TEXT_SWATCHES } from "@/composables/dashboard/useColumnFormatting";
 
 export default defineComponent({
   name: "ValueMappingPopUp",
@@ -155,7 +144,7 @@ export default defineComponent({
       type: Array,
       default: () => [],
     },
-    percentagePresetUnit: {
+    metricAlertUnit: {
       type: String,
       default: null,
     },
@@ -234,29 +223,6 @@ export default defineComponent({
     // editedValueMapping is populated by the watch below (on every open)
     const editedValueMapping = ref<any[]>([]);
     const patternErrors = ref<Record<number, I18nText>>({});
-    const canAddPercentagePreset = computed(
-      () =>
-        ["percent", "percent-1"].includes(props.percentagePresetUnit) &&
-        (editedValueMapping.value.length === 0 ||
-          (editedValueMapping.value.length === 1 &&
-            editedValueMapping.value[0].type === "value" &&
-            String(editedValueMapping.value[0].value ?? "").trim() === "" &&
-            !editedValueMapping.value[0].text &&
-            !editedValueMapping.value[0].color &&
-            !editedValueMapping.value[0].textColor)),
-    );
-
-    const addPercentagePreset = () => {
-      if (!canAddPercentagePreset.value) return;
-      const divisor = props.percentagePresetUnit === "percent-1" ? 100 : 1;
-      editedValueMapping.value = [
-        { type: "gte", value: "0", textColor: TEXT_SWATCHES[2] },
-        { type: "gt", value: String(70 / divisor), textColor: TEXT_SWATCHES[3] },
-        { type: "gte", value: String(80 / divisor), textColor: TEXT_SWATCHES[1] },
-        { type: "gte", value: String(90 / divisor), textColor: TEXT_SWATCHES[0] },
-      ];
-    };
-
     // Deep-clone prop on every open so edits never leak back to the chart
     watch(
       () => props.open,
@@ -346,7 +312,11 @@ export default defineComponent({
               ...snapshot,
             }
           : undefined;
-      emit("save", editedValueMapping.value, alert, props.metricAlertContext);
+      if (props.showMetricAlert) {
+        emit("save", editedValueMapping.value, alert, props.metricAlertContext);
+      } else {
+        emit("save", editedValueMapping.value);
+      }
     };
 
     const cancelEdit = () => {
@@ -360,8 +330,6 @@ export default defineComponent({
 
     return {
       t,
-      canAddPercentagePreset,
-      addPercentagePreset,
       addValueMapping,
       removeValueMappingByIndex,
       applyValueMapping,

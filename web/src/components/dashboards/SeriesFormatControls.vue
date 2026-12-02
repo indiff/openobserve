@@ -325,7 +325,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
           :unit="effectiveUnit"
           :unit-custom="effectiveUnitCustom"
           :decimals="effectiveDecimals"
-          :has-coloured-value-mappings="hasColouredValueMappings"
           @update:model-value="patch({ thresholds: $event })"
         />
       </div>
@@ -405,7 +404,6 @@ const props = withDefaults(
     panelDecimals?: number | null;
     /** The panel's line width, shown as the line width placeholder. */
     panelLineWidth?: number | null;
-    hasColouredValueMappings?: boolean;
   }>(),
   {
     seriesNames: () => [],
@@ -414,7 +412,6 @@ const props = withDefaults(
     panelUnitCustom: null,
     panelDecimals: null,
     panelLineWidth: null,
-    hasColouredValueMappings: false,
   },
 );
 

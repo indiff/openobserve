@@ -203,20 +203,6 @@ describe("ConfigPanel Thresholds section", { timeout: 30_000 }, () => {
     expect(count().exists()).toBe(false);
   });
 
-  it("passes coloured value mappings to the metric note", async () => {
-    mountPanel("metric", { mappings: [{ type: "value", value: "1", color: "#ff0000" }] });
-    await flushPromises();
-    expect(wrapper!.find('[data-test="dashboard-config-thresholds-mapping-note"]').exists()).toBe(
-      true,
-    );
-    wrapper!.unmount();
-    mountPanel("metric", { mappings: [{ type: "value", value: "1", text: "up" }] });
-    await flushPromises();
-    expect(wrapper!.find('[data-test="dashboard-config-thresholds-mapping-note"]').exists()).toBe(
-      false,
-    );
-  });
-
   it.each(["threshold", "limit", "limits", "thresholds"])(
     "is found by the config search for %j",
     async (term) => {

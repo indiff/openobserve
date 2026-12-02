@@ -667,7 +667,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
           v-if="metricColorsPanel"
           :open="true"
           :value-mapping="metricColorsPanel.config.mappings ?? []"
-          :percentage-preset-unit="metricColorsPanel.config.unit"
+          :metric-alert-unit="metricColorsPanel.config.unit"
           :show-metric-alert="true"
           :metric-alert="metricColorsPanel.config.metric_alert"
           :metric-alert-panel="metricColorsPanel"

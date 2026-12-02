@@ -113,7 +113,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
               :panel-unit-custom="panelUnitCustom"
               :panel-decimals="panelDecimals"
               :panel-line-width="panelLineWidth"
-              :has-coloured-value-mappings="hasColouredValueMappings"
               @update="updateSelectedSeries"
             />
           </div>
@@ -740,10 +739,6 @@ export default defineComponent({
       lineThicknessOf(props.previewSource?.panelSchema?.config),
     );
 
-    const hasColouredValueMappings = computed(() =>
-      (props.valueMapping ?? []).some((m: any) => !!(m?.color || m?.textColor)),
-    );
-
     const seriesRowLabel = (draft: SeriesOverrideDraft) => {
       if (draft.value) return draft.value;
       return draft.matchBy === "regex"
@@ -831,7 +826,6 @@ export default defineComponent({
       seriesPreviewData,
       seriesNameOptions,
       usedSeriesNames,
-      hasColouredValueMappings,
       panelLineWidth,
       seriesRowLabel,
       addSeries,

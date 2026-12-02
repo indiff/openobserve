@@ -529,8 +529,10 @@ export interface MetricStyleOptions {
   customUnit: string | null | undefined;
   decimals: number | null | undefined;
   panelBackground: string;
-  /** Panel threshold steps; a step colour sits between a mapping colour and the panel background. */
+  /** Panel threshold steps; an active step takes precedence over mapping colours. */
   thresholds?: Thresholds | null;
+  /** Native metric threshold text colour, when the active step defines one. */
+  thresholdTextColor?: string | null;
   /** Text for a missing value (null, empty or NaN); empty keeps today's text. */
   missingValue?: string | null;
 }
@@ -539,8 +541,8 @@ export interface MetricStyleOptions {
  * Resolve display text, text color, and background for a single metric value from
  * `config.mappings` (value / range / regex / thresholds → text + colors). Precedence:
  *   text: mapping text → unit-formatted value
- *   fill: mapping textColor → (caller contrast fallback)
- *   bg:   mapping color → threshold step color → panel background
+ * fill: threshold textColor → mapping textColor → caller contrast fallback
+ * bg:   threshold step color → mapping color → panel background
  */
 export const resolveMetricValueStyle = (
   rawValue: unknown,
@@ -558,9 +560,9 @@ export const resolveMetricValueStyle = (
       : formatNumericValue(rawValue, null, unit, customUnit, decimals ?? 2);
   const mappedText = mapping?.text;
   const text = mappedText != null && mappedText !== "" ? mappedText : formatted;
-  const textColor = mapping?.textColor || undefined;
+  const textColor = opts.thresholdTextColor || mapping?.textColor || undefined;
   const bgColor =
-    mapping?.color || metricThresholdColor(rawValue, thresholds ?? null) || panelBackground || "";
+    metricThresholdColor(rawValue, thresholds ?? null) || mapping?.color || panelBackground || "";
 
   return { text, textColor, bgColor };
 };

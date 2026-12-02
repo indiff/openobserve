@@ -17,7 +17,7 @@ import { calculateOptimalFontSize } from "../../chartDimensionUtils";
 import { getContrastColor } from "../../chartColorUtils";
 import { getFieldLabel } from "../../fieldLabel";
 import { resolveMetricValueStyle, showsMissingValue } from "../../tableConfigUtils";
-import { getSeriesThresholds } from "../../thresholds";
+import { getSeriesThresholds, metricThresholdTextColor } from "../../thresholds";
 import { createSeriesOverrideLookup } from "../../seriesOverrides";
 import { type SQLContext } from "../shared/types";
 import { chartColor, chartNumber } from "../../../chartTheme";
@@ -287,9 +287,14 @@ export function applyMetricChart(ctx: SQLContext): void {
     unit: metricUnit.unit,
     customUnit: metricUnit.unitCustom,
     decimals: metricUnit.decimals,
-    // An override colour stands in for the panel Background of this value; mappings and steps still win.
+    // Native threshold steps take precedence over mapping colours.
     panelBackground: metricOverride?.color ?? panelSchema?.config?.background?.value?.color ?? "",
     thresholds: getSeriesThresholds(panelSchema?.config, String(metricFieldLabel ?? "")),
+    thresholdTextColor: metricThresholdTextColor(
+      metricValue,
+      panelSchema?.config,
+      String(metricFieldLabel ?? ""),
+    ),
     missingValue: panelSchema?.config?.no_value_replacement,
   });
   const metricText = metricStyle.text;

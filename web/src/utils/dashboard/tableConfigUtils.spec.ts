@@ -537,6 +537,25 @@ describe("tableConfigUtils", () => {
       expect(r.bgColor).toBe("#0f0");
     });
 
+    it("keeps mapping text but gives native threshold colors precedence", () => {
+      const r = resolveMetricValueStyle(95, {
+        ...base,
+        mappings: [
+          { type: "range", from: "0", to: "100", text: "High", color: "#222", textColor: "#fff" },
+        ],
+        thresholds: {
+          mode: "absolute",
+          showAs: "color",
+          baseColor: null,
+          steps: [{ value: 70, color: "#0a0" }],
+        },
+        thresholdTextColor: "#f00",
+      });
+      expect(r.text).toBe("High");
+      expect(r.textColor).toBe("#f00");
+      expect(r.bgColor).toBe("#0a0");
+    });
+
     it("applies a threshold mapping's background (color) to a metric value", () => {
       const r = resolveMetricValueStyle(95, {
         ...base,

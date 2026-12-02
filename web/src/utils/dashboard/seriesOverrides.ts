@@ -53,7 +53,7 @@ export interface SeriesOverrideThresholds {
   mode?: ThresholdMode;
   showAs?: ThresholdShowAs;
   baseColor?: string | null;
-  steps?: { value: number; color: string }[];
+  steps?: { value: number; color?: string; textColor?: string }[];
 }
 
 /** One chart series override, parsed from a `series`/`series_regex` entry of `config.override_config`. */
@@ -155,7 +155,10 @@ const isStepValue = (value: unknown): boolean =>
 const hasThresholdSteps = (thresholds: unknown): thresholds is SeriesOverrideThresholds => {
   const steps = (thresholds as SeriesOverrideThresholds | undefined)?.steps;
   return (
-    Array.isArray(steps) && steps.some((step) => isSetText(step?.color) && isStepValue(step?.value))
+    Array.isArray(steps) &&
+    steps.some(
+      (step) => (isSetText(step?.color) || isSetText(step?.textColor)) && isStepValue(step?.value),
+    )
   );
 };
 

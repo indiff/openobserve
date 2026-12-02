@@ -120,6 +120,43 @@ export const getSeriesThresholds = (config: any, seriesName: string): Thresholds
   normalizeThresholds(resolveSeriesOverride(config, seriesName)?.thresholds) ??
   normalizeThresholds(config?.thresholds);
 
+/** Text colour of the highest absolute threshold at or below a metric value. */
+export const metricThresholdTextColor = (
+  value: unknown,
+  config: any,
+  seriesName: string,
+): string | null => {
+  const numeric = toNumber(value);
+  if (numeric === null) return null;
+
+  const overrideThresholds = resolveSeriesOverride(config, seriesName)?.thresholds;
+  const hasUsableSteps = (thresholds: unknown) =>
+    !!thresholds &&
+    typeof thresholds === "object" &&
+    Array.isArray((thresholds as Record<string, any>).steps) &&
+    (thresholds as Record<string, any>).steps.some(
+      (step: any) =>
+        toNumber(step?.value) !== null && (toColor(step?.color) || toColor(step?.textColor)),
+    );
+  const thresholds = hasUsableSteps(overrideThresholds) ? overrideThresholds : config?.thresholds;
+  if (!thresholds || typeof thresholds !== "object") return null;
+  const raw = thresholds as Record<string, any>;
+  if (raw.mode === "percentage" || !Array.isArray(raw.steps)) return null;
+
+  const colorsByValue = new Map<number, string>();
+  for (const step of raw.steps) {
+    const stepValue = toNumber(step?.value);
+    const textColor = toColor(step?.textColor);
+    if (stepValue !== null && textColor) colorsByValue.set(stepValue, textColor);
+  }
+  let textColor: string | null = null;
+  for (const [stepValue, stepColor] of [...colorsByValue.entries()].sort((a, b) => a[0] - b[0])) {
+    if (numeric < stepValue) break;
+    textColor = stepColor;
+  }
+  return textColor;
+};
+
 /** Steps in raw data values; null when percentage steps have no usable range. */
 export const resolveStepValues = (
   thresholds: Thresholds,
@@ -293,8 +330,10 @@ export const applyGaugeThresholds = (
   const resolved = resolveStepValues(thresholds, { min, max });
   if (!resolved) return;
   const current: string = (gauge._mappedColor ? null : item.itemStyle?.color) ?? fallbackColor;
-  // A value-mapping colour outranks the step colour, as on the metric chart.
-  const color = gauge._mappedColor ?? stepColorFor(item.value, resolved, current);
+  const color =
+    stepColorFor(item.value, resolved, null) ??
+    gauge._mappedColor ??
+    stepColorFor(item.value, resolved, current);
   item.itemStyle = { ...item.itemStyle, color };
   gauge.axisLine = {
     ...gauge.axisLine,

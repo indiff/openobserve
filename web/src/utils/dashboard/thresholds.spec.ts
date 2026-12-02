@@ -30,6 +30,7 @@ import {
   getStackedPercentRange,
   getSeriesThresholds,
   metricThresholdColor,
+  metricThresholdTextColor,
   normalizeThresholds,
   resolveStepValues,
   stepColorFor,
@@ -283,7 +284,7 @@ describe("gauge", () => {
     expect(gauge.axisLine.lineStyle.color[0][1]).toBe("rgba(80, 112, 221, 0.28)");
   });
 
-  it("keeps a value-mapping colour on the dial without using it for the lowest band", () => {
+  it("uses a matching threshold colour ahead of a value-mapping colour", () => {
     const gauge: any = {
       min: 0,
       max: 100,
@@ -291,7 +292,7 @@ describe("gauge", () => {
       data: [{ value: 80, itemStyle: { color: "#abcdef" } }],
     };
     applyGaugeThresholds(gauge, t({ steps: [{ value: 50, color: RED }] }), "#5070dd");
-    expect(gauge.data[0].itemStyle.color).toBe("#abcdef");
+    expect(gauge.data[0].itemStyle.color).toBe(RED);
     expect(gauge.axisLine.lineStyle.color[0][1]).toBe("rgba(80, 112, 221, 0.28)");
   });
 
@@ -318,6 +319,40 @@ describe("metricThresholdColor", () => {
     expect(metricThresholdColor(10, t())).toBeNull();
     expect(metricThresholdColor(10, t({ baseColor: GREEN }))).toBe(GREEN);
     expect(metricThresholdColor(10, null)).toBeNull();
+  });
+});
+
+describe("metricThresholdTextColor", () => {
+  it("resolves native textColor steps, including steps without fill colors", () => {
+    const config = {
+      thresholds: {
+        mode: "absolute",
+        steps: [
+          { value: 0, textColor: "green" },
+          { value: 70, textColor: "yellow" },
+          { value: 90, textColor: "red" },
+        ],
+      },
+    };
+    expect(metricThresholdTextColor(69, config, "api")).toBe("green");
+    expect(metricThresholdTextColor(70, config, "api")).toBe("yellow");
+    expect(metricThresholdTextColor(95, config, "api")).toBe("red");
+    expect(metricThresholdTextColor(-1, config, "api")).toBeNull();
+  });
+
+  it("uses series override text colors ahead of panel thresholds", () => {
+    const config = {
+      thresholds: { mode: "absolute", steps: [{ value: 0, textColor: "green" }] },
+      override_config: seriesEntries([
+        {
+          matchBy: "name",
+          value: "api",
+          thresholds: { mode: "absolute", steps: [{ value: 50, textColor: "red" }] },
+        },
+      ]),
+    };
+    expect(metricThresholdTextColor(60, config, "api")).toBe("red");
+    expect(metricThresholdTextColor(40, config, "api")).toBeNull();
   });
 });
 

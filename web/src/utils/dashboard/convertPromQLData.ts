@@ -76,6 +76,7 @@ import {
   gaugeDialRange,
   echartsPaletteColor,
   getSeriesThresholds,
+  metricThresholdTextColor,
 } from "./thresholds";
 import {
   applySeriesOverrides,
@@ -208,10 +209,11 @@ const buildPromQLMetricCell = (
     unit: unitArgs.unit,
     customUnit: unitArgs.unitCustom,
     decimals: unitArgs.decimals,
-    // An override colour stands in for the panel Background of this value; mappings and steps still win.
+    // Native threshold steps take precedence over mapping colours.
     panelBackground:
       seriesOverrides.get(name)?.color ?? panelSchema.config?.background?.value?.color ?? "",
     thresholds: getSeriesThresholds(panelSchema?.config, name),
+    thresholdTextColor: metricThresholdTextColor(value, panelSchema?.config, name),
     missingValue: panelSchema.config?.no_value_replacement,
   });
   const sparkline = panelSchema.config?.sparkline?.enabled

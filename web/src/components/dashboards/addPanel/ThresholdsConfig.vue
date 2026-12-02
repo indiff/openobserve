@@ -114,12 +114,24 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
           @blur="onBlur(row.index)"
         />
         <ColorSwatchPicker
-          :model-value="row.step.color"
+          :model-value="row.step.color ?? null"
           :swatches="swatches"
           :allow-none="false"
           :data-test="`dashboard-config-thresholds-step-${row.index}-color`"
           @update:model-value="(c) => onStepColor(row.index, c)"
         />
+        <template v-if="isMetric">
+          <span
+            class="o-input-label text-compact text-input-label-text leading-tight font-medium"
+            >{{ t("dashboard.thresholdTextColor") }}</span
+          >
+          <ColorSwatchPicker
+            :model-value="row.step.textColor ?? null"
+            :swatches="swatches"
+            :data-test="`dashboard-config-thresholds-step-${row.index}-text-color`"
+            @update:model-value="(c) => onStepTextColor(row.index, c)"
+          />
+        </template>
       </div>
 
       <p
@@ -140,15 +152,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
           >{{ t("dashboard.thresholdAddStep") }}</OButton
         >
       </div>
-    </div>
-
-    <div
-      v-if="(isMetric || chartType === 'gauge') && hasColouredValueMappings"
-      class="text-text-secondary flex items-center gap-1.5 text-xs"
-      data-test="dashboard-config-thresholds-mapping-note"
-    >
-      <OIcon name="info-outline" size="xs" class="shrink-0" />
-      <span>{{ t("dashboard.thresholdValueMappingsWin") }}</span>
     </div>
   </div>
 </template>
@@ -174,7 +177,8 @@ type ThresholdShowAs = "color_line" | "color" | "line" | "color_band" | "dashed_
 
 interface ThresholdStep {
   value: number;
-  color: string;
+  color?: string | null;
+  textColor?: string | null;
 }
 
 interface Thresholds {
@@ -204,7 +208,6 @@ const props = withDefaults(
     unit?: string | null;
     unitCustom?: string | null;
     decimals?: number | string | null;
-    hasColouredValueMappings?: boolean;
   }>(),
   {
     modelValue: undefined,
@@ -212,7 +215,6 @@ const props = withDefaults(
     unit: null,
     unitCustom: null,
     decimals: null,
-    hasColouredValueMappings: false,
   },
 );
 
@@ -340,7 +342,11 @@ const draft = (): Draft => ({
   mode: storedMode.value,
   showAs: storedShowAs.value,
   baseColor: baseColorValue.value,
-  steps: steps.value.map((s) => ({ value: s.value, color: s.color })),
+  steps: steps.value.map((s) => ({
+    value: s.value,
+    ...(s.color ? { color: s.color } : {}),
+    ...(s.textColor ? { textColor: s.textColor } : {}),
+  })),
 });
 
 const emitValue = (value: Thresholds | undefined) => {
@@ -361,7 +367,11 @@ const commit = (next: Draft) => {
     value.showAs = isStacked.value ? stackedShowAs(next.showAs) : (next.showAs ?? "color_line");
   }
   if (next.baseColor) value.baseColor = next.baseColor;
-  value.steps = next.steps.map((s) => ({ value: s.value, color: s.color }));
+  value.steps = next.steps.map((s) => ({
+    value: s.value,
+    ...(s.color ? { color: s.color } : {}),
+    ...(s.textColor ? { textColor: s.textColor } : {}),
+  }));
   emitValue(value);
 };
 
@@ -411,6 +421,15 @@ const onStepColor = (index: number, color: string | null) => {
   if (!color) return;
   const next = draft();
   next.steps[index] = { ...next.steps[index], color };
+  commit(next);
+};
+
+const onStepTextColor = (index: number, color: string | null) => {
+  const next = draft();
+  const step = { ...next.steps[index] };
+  if (color) step.textColor = color;
+  else delete step.textColor;
+  next.steps[index] = step;
   commit(next);
 };
 

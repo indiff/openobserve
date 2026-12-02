@@ -3350,7 +3350,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
           :unit="dashboardPanelData.data.config.unit"
           :unit-custom="dashboardPanelData.data.config.unit_custom"
           :decimals="dashboardPanelData.data.config.decimals"
-          :has-coloured-value-mappings="hasColouredValueMappings"
           @update:model-value="onThresholdsUpdate"
         />
         <div
@@ -4964,12 +4963,6 @@ export default defineComponent({
     const thresholdStepCount = computed(
       () => dashboardPanelData.data.config.thresholds?.steps?.length ?? 0,
     );
-    const hasColouredValueMappings = computed(() =>
-      (dashboardPanelData.data.config.mappings ?? []).some(
-        (mapping: { color?: string | null; textColor?: string | null }) =>
-          !!(mapping?.color || mapping?.textColor),
-      ),
-    );
     // Override steps still draw when the panel steps are cleared, so point the user at them.
     const seriesOverrideEntries = computed(() =>
       getSeriesOverrideEntries(dashboardPanelData.data.config.override_config),
@@ -5208,7 +5201,6 @@ export default defineComponent({
       shouldShowHeatmapYSort,
       shouldShowThresholds,
       thresholdStepCount,
-      hasColouredValueMappings,
       onThresholdsUpdate,
       shouldShowSeriesOverrides,
       seriesOverrideCount,

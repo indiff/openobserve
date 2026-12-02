@@ -600,20 +600,29 @@ describe("ThresholdsConfig", () => {
     });
   });
 
-  describe("value mappings note", () => {
-    it.each(["metric", "gauge"])("shows on %s only with coloured value mappings", (chartType) => {
-      mountConfig({ chartType, hasColouredValueMappings: true });
-      expect(find("dashboard-config-thresholds-mapping-note").text()).toBe(
-        "Value mappings win over these steps",
+  describe("metric text color", () => {
+    it("writes textColor on the native threshold step without changing its fill color", async () => {
+      const { model } = mountBound(
+        { chartType: "metric" },
+        { mode: "absolute", steps: [{ value: 70, color: AMBER }] },
       );
-      wrapper!.unmount();
-      mountConfig({ chartType, hasColouredValueMappings: false });
-      expect(find("dashboard-config-thresholds-mapping-note").exists()).toBe(false);
+      await find("dashboard-config-thresholds-step-0-text-color-swatch-2").trigger("click");
+      expect(model.value.steps[0]).toEqual({ value: 70, color: AMBER, textColor: RED });
     });
 
-    it("is hidden on other charts", () => {
-      mountConfig({ chartType: "line", hasColouredValueMappings: true });
-      expect(find("dashboard-config-thresholds-mapping-note").exists()).toBe(false);
+    it("preserves textColor when a step value is edited", async () => {
+      const { model } = mountBound(
+        { chartType: "metric" },
+        { mode: "absolute", steps: [{ value: 70, textColor: RED }] },
+      );
+      await typeStep(0, "90");
+      await blurStep(0);
+      expect(model.value.steps[0]).toEqual({ value: 90, textColor: RED });
+    });
+
+    it("is not offered on non-metric thresholds", () => {
+      mountConfig({ chartType: "line", modelValue: twoSteps });
+      expect(find("dashboard-config-thresholds-step-0-text-color").exists()).toBe(false);
     });
   });
 });
