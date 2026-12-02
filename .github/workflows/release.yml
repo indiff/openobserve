@@ -289,20 +289,26 @@ jobs:
           cat <<'EOF' >> hello.md
           Proxy download:
           ```bash         
-          curl -#Lo /opt/openobserve.tar.gz "https://ghfast.top/https://github.com/indiff/openobserve/releases/download/${{ env.TAG_NAME }}/shityou1"
+          curl -#Lo openobserve_shityou1.tar.gz "https://ghfast.top/https://github.com/indiff/openobserve/releases/download/${{ env.TAG_NAME }}/shityou1"
           ```
           Direct download:
           ```bash         
-          curl -#Lo /opt/openobserve.tar.gz "https://github.com/indiff/openobserve/releases/download/${{ env.TAG_NAME }}/shityou1"
+          curl -#Lo openobserve_shityou1.tar.gz "https://github.com/indiff/openobserve/releases/download/${{ env.TAG_NAME }}/shityou1"
           ```
           
            Proxy download:
           ```bash         
-          curl -#Lo /opt/openobserve_ui.zip "https://ghfast.top/https://github.com/indiff/openobserve/releases/download/${{ env.TAG_NAME }}/shityou2"
+          curl -#Lo openobserve_ui_shityou2.zip "https://ghfast.top/https://github.com/indiff/openobserve/releases/download/${{ env.TAG_NAME }}/shityou2"
           ```
           Direct download:
           ```bash         
-          curl -#Lo /opt/openobserve_ui.zip "https://github.com/indiff/openobserve/releases/download/${{ env.TAG_NAME }}/shityou2"
+          curl -#Lo openobserve_ui_shityou2.zip "https://github.com/indiff/openobserve/releases/download/${{ env.TAG_NAME }}/shityou2"
+          ```
+
+          Update:
+          ```bash
+          tar -xvf openobserve_shityou1.tar.gz    
+          unzip openobserve_ui_shityou2.zip -d /opt
           ```
          
           EOF
@@ -312,6 +318,51 @@ jobs:
           sed -i "s/shityou2/${openobserve_ui_name}/g" hello.md
           
           gh release create ${{ env.TAG_NAME }} -F hello.md  "artifacts/*"
+
+      - name: Prune old releases
+        run: |
+          set -xe
+          git fetch --tags
+          YEAR=$(date +%Y)
+          TAGS=( $(git tag -l "*${YEAR}*" | sort -r) )
+
+          KEEP_LATEST=10
+          KEEP_MONTHLY=10
+
+          LATEST_TAGS=()
+          MONTHLY_TAGS=()
+
+          CUR_MONTH="-1"
+
+          # echo "tags: $TAGS"
+          for TAG in ${TAGS[@]}; do
+              if [[ ${#LATEST_TAGS[@]} -lt ${KEEP_LATEST} ]]; then
+                  # echo "tag: $TAG"
+                  LATEST_TAGS+=( "$TAG" )
+              fi
+
+              if [[ ${#MONTHLY_TAGS[@]} -lt ${KEEP_MONTHLY} ]]; then
+                  TAG_MONTH="$(echo $TAG | cut -d- -f2)"
+              echo "TAG_MONTH: ${TAG_MONTH} ${CUR_MONTH}"
+                  if [[ ${TAG_MONTH} != ${CUR_MONTH} ]]; then
+                      CUR_MONTH="${TAG_MONTH}"
+                      MONTHLY_TAGS+=( "$TAG" )
+                  fi
+              fi
+          done
+
+          for TAG in ${LATEST_TAGS[@]} ${MONTHLY_TAGS[@]}; do
+              TAGS=( "${TAGS[@]/$TAG}" )
+          done
+
+          for TAG in ${TAGS[@]}; do
+              echo "Deleting ${TAG}"
+              gh release delete --cleanup-tag --yes "${TAG}"
+          done
+          git push --tags --prune
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
       # ====================================================
       # - name: Configure AWS credentials
       #   uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
