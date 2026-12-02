@@ -67,12 +67,16 @@ export function useLogsPickerSource(deps: LogsPickerDeps): LogsPickerSource {
 
   const pickerStreams = computed<PickerStream[]>(() =>
     (searchObj.data.stream.streamLists || []).map(
-      (option: { value: string; internal?: boolean }) => ({
+      (option: { value: string; label: string; internal?: boolean }) => ({
         name: option.value,
+        display_name: option.label,
         is_internal: option.internal === true,
       }),
     ),
   );
+
+  const streamDisplayName = (name: string) =>
+    pickerStreams.value.find((stream) => stream.name === name)?.display_name || name;
 
   const pickerOpen = ref(false);
   const pickerSearch = ref("");
@@ -205,7 +209,7 @@ export function useLogsPickerSource(deps: LogsPickerDeps): LogsPickerSource {
 
   const quickPickStreams = computed<QuickPickStream[]>(() =>
     quickPickCandidates.value.slice(0, QUICK_PICK_LIMIT).map((s) => ({
-      label: s.name,
+      label: streamDisplayName(s.name),
       value: s.name,
       internal: s.is_internal === true,
     })),
