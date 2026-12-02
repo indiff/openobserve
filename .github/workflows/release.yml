@@ -289,26 +289,26 @@ jobs:
           cat <<'EOF' >> hello.md
           Proxy download:
           ```bash         
-          curl -#Lo openobserve_shityou1.tar.gz "https://ghfast.top/https://github.com/indiff/openobserve/releases/download/${{ env.TAG_NAME }}/shityou1"
+          curl -#Lo openobserve_shityou1 "https://ghfast.top/https://github.com/indiff/openobserve/releases/download/${{ env.TAG_NAME }}/shityou1"
           ```
           Direct download:
           ```bash         
-          curl -#Lo openobserve_shityou1.tar.gz "https://github.com/indiff/openobserve/releases/download/${{ env.TAG_NAME }}/shityou1"
+          curl -#Lo openobserve_shityou1 "https://github.com/indiff/openobserve/releases/download/${{ env.TAG_NAME }}/shityou1"
           ```
           
            Proxy download:
           ```bash         
-          curl -#Lo openobserve_ui_shityou2.zip "https://ghfast.top/https://github.com/indiff/openobserve/releases/download/${{ env.TAG_NAME }}/shityou2"
+          curl -#Lo openobserve_ui_shityou2 "https://ghfast.top/https://github.com/indiff/openobserve/releases/download/${{ env.TAG_NAME }}/shityou2"
           ```
           Direct download:
           ```bash         
-          curl -#Lo openobserve_ui_shityou2.zip "https://github.com/indiff/openobserve/releases/download/${{ env.TAG_NAME }}/shityou2"
+          curl -#Lo openobserve_ui_shityou2 "https://github.com/indiff/openobserve/releases/download/${{ env.TAG_NAME }}/shityou2"
           ```
 
           Update:
           ```bash
-          tar -xvf openobserve_shityou1.tar.gz    
-          unzip openobserve_ui_shityou2.zip -d /opt
+          tar -xvf openobserve_shityou1  
+          unzip openobserve_ui_shityou2 -d /opt
           ```
          
           EOF
