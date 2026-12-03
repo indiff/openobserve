@@ -308,8 +308,10 @@ jobs:
 
           Update:
           ```bash
+          systemctl stop openobserve
           tar -xvf openobserve_${{ env.TAG_NAME }}.tar.gz
           unzip openobserve_ui_${{ env.TAG_NAME }}.zip -d /opt
+          systemctl start openobserve
           ```
          
           EOF

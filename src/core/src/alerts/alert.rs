@@ -3996,17 +3996,8 @@ pub(crate) async fn send_saved_http_notification(
     let episode = ctx.and_then(|ctx| ctx.episode_id.as_deref());
     let (attempt, response) =
         send_secret_webhook_attempt(destination, endpoint, platform, episode, &msg).await?;
-    let response = resend_after_auth_refetch(
-        destination,
-        endpoint,
-        platform,
-        episode,
-        &msg,
-        attempt,
-        response,
-    )
-    .await?;
     let status = response.status();
+    let headers = response.headers().clone();
     if is_slack_hook
         && status == reqwest::StatusCode::BAD_REQUEST
         && let Some(stripped) = slack_render::strip_image_blocks(&msg)
@@ -4027,7 +4018,7 @@ pub(crate) async fn send_saved_http_notification(
         }
         return secret_send_outcome(destination, retry.status());
     }
-    secret_send_outcome(destination, status)
+    secret_send_outcome(destination, status).map_err(|e| attempt.explain(e, status, &headers))
 }
 
 async fn send_secret_webhook_attempt(
@@ -4077,37 +4068,6 @@ async fn send_with_attempt(
     attempt
         .send(attempt.json_request(method, "").body(body))
         .await
-}
-
-/// A 401/403 refetches provider values once per cooldown, and resends once only if they changed.
-async fn resend_after_auth_refetch(
-    destination: &Destination,
-    endpoint: &Endpoint,
-    platform: Option<platform::Platform>,
-    episode: Option<&str>,
-    body: &str,
-    first: send::SecretRequest,
-    response: reqwest::Response,
-) -> Result<reqwest::Response, anyhow::Error> {
-    let status = response.status();
-    if !matches!(
-        status,
-        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
-    ) || !send::refetch_after_auth_failure(destination).await
-    {
-        return Ok(response);
-    }
-    match secret_attempt(destination, endpoint).await? {
-        Some(fresh) if !fresh.same_material(&first, endpoint) => {
-            log::info!(
-                "[ALERT] destination {}/{} answered {status}; resending once after auth_refetch",
-                destination.org_id,
-                destination.name
-            );
-            send_with_attempt(&fresh, endpoint, platform, episode, body).await
-        }
-        _ => Ok(response),
-    }
 }
 
 fn secret_send_outcome(
@@ -5943,7 +5903,7 @@ mod send_path_tests {
         assert_eq!(outcome.succeeded, vec!["slack".to_string()]);
         assert_eq!(outcome.failed, vec!["pagerduty".to_string()]);
         // A retry must re-send only what failed.
-        assert!(!outcome.failed.contains(&"slack".to_string()));
+        assert!(!outcome.failed.iter().any(|i| i == "slack"));
     }
 
     /// `failed` is NOT in destination-declaration order: snapshot resolution
@@ -5963,9 +5923,9 @@ mod send_path_tests {
         assert_ne!(outcome.failed, vec!["a".to_string(), "b".to_string()]);
         // What the ledger actually relies on: membership, order-independent.
         for name in ["a", "b"] {
-            assert!(outcome.failed.contains(&name.to_string()));
+            assert!(outcome.failed.iter().any(|i| i == name));
         }
-        assert!(!outcome.failed.contains(&"c".to_string()));
+        assert!(!outcome.failed.iter().any(|i| i == "c"));
     }
 
     /// A default outcome is the "nothing attempted" state — no destination is
@@ -6227,7 +6187,7 @@ mod folder_grant_tests {
     fn test_org_wide_folder_grant_becomes_the_all_alerts_grant() {
         let all = strings(&["afolder:_all_o"]);
         let granted = readable_folder_grants("o", all.clone(), &all);
-        assert!(granted.contains(&"alert:_all_o".to_string()));
+        assert!(granted.iter().any(|i| i == "alert:_all_o"));
     }
 
     #[test]
