@@ -323,6 +323,7 @@ mod m20261230_000009_drop_pre_upgrade_secret_store_kv;
 mod m20261230_000010_create_ai_chat_user_versions;
 mod m20261231_000001_fold_ai_assistant_tables;
 mod m20261231_000002_drop_secret_backend_cache_ages;
+mod m20261231_000003_add_alert_warning_destinations;
 /// Shared body of the two `folder_id` migrations above; not a migration itself.
 mod workflow_folder_id;
 
@@ -1085,6 +1086,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261231_000001_fold_ai_assistant_tables::Migration),
             Box::new(m20261229_000001_create_ai_factory_jobs::Migration),
             Box::new(m20261231_000002_drop_secret_backend_cache_ages::Migration),
+            Box::new(m20261231_000003_add_alert_warning_destinations::Migration),
         ]
     }
 }
@@ -1263,8 +1265,10 @@ mod tests {
         (186, "m20261229_000001_create_ai_factory_jobs"),
 
         (187, "m20261231_000002_drop_secret_backend_cache_ages"),
-        (188, "m20261229_000001_add_dashboard_metric_last"),
-        (189, "m20261230_000001_add_dashboard_metric_step"),
+        (188, "m20261231_000003_add_alert_warning_destinations"),
+
+        (189, "m20261229_000001_add_dashboard_metric_last"),
+        (190, "m20261230_000001_add_dashboard_metric_step"),
     ];
 
     // Two branches that each claim the next version merge cleanly, so a reused number must fail
