@@ -917,6 +917,7 @@ impl Default for PanelConfig {
             table_transpose: None,
             table_dynamic_columns: None,
             mappings: None,
+            metric_alert: None,
             color: None,
             background: None,
             sparkline: None,
