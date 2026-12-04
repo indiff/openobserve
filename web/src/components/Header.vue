@@ -258,19 +258,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
           <!-- THEME SWITCHER: Toggle between light and dark mode -->
           <ThemeSwitcher class="max-md:hidden"></ThemeSwitcher>
 
-          <!-- SLACK COMMUNITY LINK -->
-          <OButton
-            variant="ghost"
-            size="icon-toolbar"
-            class="max-md:hidden"
-            data-test="menu-link-slack-item"
-            :aria-label="raw('Slack')"
-            @click="openSlack"
-          >
-            <component :is="slackIcon" class="size-5 shrink-0" />
-            <OTooltip side="top" align="center" :content="raw('Slack')" />
-          </OButton>
-
           <!-- HELP MENU: Contains links to docs, API, and about page -->
           <ODropdown side="bottom" align="end">
             <template #trigger>
@@ -564,11 +551,6 @@ export default defineComponent({
       type: Object as PropType<any>,
       required: true,
     },
-    // Slack icon component
-    slackIcon: {
-      type: Object as PropType<any>,
-      required: true,
-    },
     // Backend URL
     zoBackendUrl: {
       type: String,
@@ -605,7 +587,6 @@ export default defineComponent({
     "updateOrganization",
     "goToHome",
     "goToAbout",
-    "openSlack",
     "navigateToOpenAPI",
     "navigateToDocs",
     "changeLanguage",
@@ -735,7 +716,6 @@ export default defineComponent({
     const aiLicenseLocked = computed(
       () => !focusMode.value && aiAccess.value.allowed && aiAssistantState.value === "locked",
     );
-    // With AI off the assistant's own gate shows admins its setup card, so only a menu hidden while AI is on hides it.
     const aiAssistantShown = computed(
       () =>
         !focusMode.value &&
@@ -807,10 +787,6 @@ export default defineComponent({
       });
     };
 
-    const openSlack = () => {
-      emit("openSlack");
-    };
-
     const navigateToOpenAPI = (url: string) => {
       emit("navigateToOpenAPI", url);
     };
@@ -869,7 +845,6 @@ export default defineComponent({
       aiAssistantShown,
       linkedAccountsVisible,
       showLinkedAccounts,
-      openSlack,
       navigateToOpenAPI,
       navigateToDocs,
       changeLanguage,

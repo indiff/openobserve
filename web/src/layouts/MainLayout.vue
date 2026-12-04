@@ -59,7 +59,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
         :router="router"
         :config="config"
         :user="user"
-        :slack-icon="slackIcon"
         :zo-backend-url="zoBackendUrl"
         :lang-list="langList"
         :selected-language="selectedLanguage"
@@ -70,7 +69,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
         @update-organization="updateOrganization"
         @go-to-home="goToHome"
         @go-to-about="goToAbout"
-        @open-slack="openSlack"
         @navigateToOpenAPI="navigateToOpenAPI"
         @navigate-to-docs="navigateToDocs"
         @change-language="changeLanguage"
@@ -321,7 +319,6 @@ import OSkeleton from "@/lib/feedback/Skeleton/OSkeleton.vue";
 import { confirmLeave, releaseLeave } from "@/lib/forms/SaveBar/useLeaveGuard";
 import { switchOrganization, toOrganizationOption } from "@/utils/organizationSwitch";
 import useBreakpoint from "@/composables/useBreakpoint";
-import SlackIcon from "@/components/icons/SlackIcon.vue";
 import ManagementIcon from "@/components/icons/ManagementIcon.vue";
 import useStreams from "@/composables/useStreams";
 import { userDataStreams } from "@/utils/internalStreams";
@@ -392,7 +389,6 @@ export default defineComponent({
     OAccessBoundary,
     ONavbar,
     "router-view": RouterView,
-    SlackIcon,
     ManagementIcon,
     ThemeSwitcher,
     PredefinedThemes,
@@ -577,11 +573,6 @@ export default defineComponent({
     const orgOptions = ref<Array<{ identifier?: string; [key: string]: unknown }>>([
       { label: Number, value: String },
     ]);
-    let slackURL = "https://short.openobserve.ai/community";
-    if (config.isEnterprise == "true" && store.state.zoConfig.custom_slack_url) {
-      slackURL = store.state.zoConfig.custom_slack_url;
-    }
-
     let user = store.state.userInfo;
 
     var linksList = ref<NavItem[]>([
@@ -1826,10 +1817,6 @@ export default defineComponent({
       if (!isMonacoEditorLoaded.value) prefetch();
     };
 
-    const openSlack = () => {
-      window.open(slackURL, "_blank");
-    };
-
     // A page's `sendToAiChat` payload goes through the one door as chips and text.
     const relayToChat = (value: unknown, _append = true, autoSend = false) =>
       void import("@/composables/assistant").then((m) =>
@@ -1936,8 +1923,6 @@ export default defineComponent({
       resetStreams,
       prefetch,
       expandMenu,
-      slackIcon: markRaw(SlackIcon),
-      openSlack,
       settings: "settings",
       splitterModel,
       userClickedOrg,

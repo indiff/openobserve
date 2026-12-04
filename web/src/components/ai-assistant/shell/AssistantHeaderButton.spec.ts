@@ -144,47 +144,8 @@ describe("AssistantHeaderButton gates", () => {
     expect(openAssistant).not.toHaveBeenCalled();
   });
 
-  it("is hidden for a member and at rest, never aria-disabled, for an admin when not configured", async () => {
-    expect(button(setup("not_configured", { isAdmin: false }).wrapper).exists()).toBe(false);
-    document.body.innerHTML = "";
-    const { wrapper } = setup("not_configured", { isAdmin: true });
-    const el = button(wrapper);
-    expect(el.attributes("data-state")).toBe("idle");
-    expect(el.get('[data-test="assistant-spark"]').attributes("data-tone")).toBe("brand");
-    expect(el.find('[data-test="assistant-header-status-anchor"]').exists()).toBe(false);
-    expect(el.find('[data-test="menu-link-ai-badge"]').exists()).toBe(false);
-    expect(el.attributes("aria-label")).toBe(`Ask ${brandNames.autobot}`);
-    expect(el.attributes("aria-disabled")).toBeUndefined();
-    expect(el.attributes("disabled")).toBeUndefined();
-    await el.trigger("click");
-    await flushPromises();
-    expect(document.body.querySelector('[data-gate="not_configured"]')).not.toBeNull();
-  });
-
-  it("closes the setup sheet below lg by Escape or × and returns focus to the button", async () => {
-    lg.value = false;
-    const { wrapper } = setup("not_configured", { isAdmin: true });
-    for (const close of ["escape", "button"] as const) {
-      await button(wrapper).trigger("click");
-      await flushPromises();
-      const sheet = document.body.querySelector<HTMLElement>(
-        '[data-test="assistant-header-gate-sheet"]',
-      );
-      expect(sheet?.querySelector('[data-gate="not_configured"]')).not.toBeNull();
-      if (close === "escape")
-        sheet!
-          .querySelector("button")!
-          .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-      else
-        document.body
-          .querySelector<HTMLElement>('[data-test="assistant-header-gate-sheet-close"]')!
-          .click();
-      await flushPromises();
-      expect(document.body.querySelector('[data-test="assistant-header-gate-sheet"]')).toBeNull();
-      expect(document.activeElement).toBe(button(wrapper).element);
-    }
-    // Every header button binds the one learn dialog, so a stale one would answer the next test's open.
-    wrapper.unmount();
+  it.each([false, true])("hides the button when not configured (admin: %s)", (isAdmin) => {
+    expect(button(setup("not_configured", { isAdmin }).wrapper).exists()).toBe(false);
   });
 
   it("reserves the button's slot while loading", () => {

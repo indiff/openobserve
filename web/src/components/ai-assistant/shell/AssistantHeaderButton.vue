@@ -339,12 +339,7 @@ function gateView(): HeaderView | null {
       badge: "locked",
       dialog: "not_entitled",
     };
-  if (gate === "not_configured") {
-    if (!capability.value.isAdmin) return plain("hidden", raw(""), raw(""));
-    // The setup dialog a click opens already says it isn't set up, so the button stays at rest.
-    const name = t("assistant.header.tooltip", p);
-    return { ...plain("idle", name, name), dialog: "not_configured" };
-  }
+  if (gate === "not_configured") return plain("hidden", raw(""), raw(""));
   if (gate === "no_permission" || gate === "off_for_org")
     return {
       ...plain(

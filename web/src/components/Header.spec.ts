@@ -248,7 +248,6 @@ describe("Header Component", () => {
       router: mockRouter,
       config: mockConfig,
       user: mockUser,
-      slackIcon: {},
       zoBackendUrl: "http://localhost:5080",
       langList: [
         { code: "en-us", label: "English" },
@@ -616,7 +615,7 @@ describe("Header Component", () => {
       aiWrapper.unmount();
     });
 
-    it("leaves AI turned off to the assistant's own button, which offers admins the setup", async () => {
+    it("leaves AI turned off to the assistant's own gate", async () => {
       const aiWrapper = aiWrapperFor({ ai_enabled: false, features: { ai_assistant: "hidden" } });
       await aiWrapper.vm.$nextTick();
       expect(aiWrapper.find(ASSISTANT_BUTTON).exists()).toBe(true);
@@ -689,12 +688,6 @@ describe("Header Component", () => {
       wrapper.vm.goToHome();
 
       expect(wrapper.emitted("goToHome")).toBeTruthy();
-    });
-
-    it("should emit openSlack when openSlack is called", () => {
-      wrapper.vm.openSlack();
-
-      expect(wrapper.emitted("openSlack")).toBeTruthy();
     });
 
     it("should emit navigateToOpenAPI when called", () => {
@@ -997,15 +990,9 @@ describe("Header Component", () => {
     });
   });
 
-  describe("Slack Integration", () => {
-    it("should emit openSlack when Slack button is clicked", () => {
-      wrapper.vm.openSlack();
-
-      expect(wrapper.emitted("openSlack")).toBeTruthy();
-    });
-
-    it("should display Slack icon", () => {
-      expect(wrapper.props("slackIcon")).toBeDefined();
+  describe("Slack community link", () => {
+    it("does not display the Slack button", () => {
+      expect(wrapper.find('[data-test="menu-link-slack-item"]').exists()).toBe(false);
     });
   });
 
@@ -1275,7 +1262,6 @@ describe("Header Component", () => {
 
       const buttons = [
         "menu-link-ai-locked",
-        "menu-link-slack-item",
         "menu-link-help-item",
         "header-my-account-profile-icon",
       ];
