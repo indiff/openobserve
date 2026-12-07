@@ -8104,6 +8104,40 @@ export class LogsPage {
         return sharedUrl;
     }
 
+    /** Opens `stream` in grid mode over the last 15 minutes, runs it and waits for the first page of rows. */
+    async runStreamInGrid(org, stream) {
+        await this.page.goto(
+            `${process.env.ZO_BASE_URL}/web/logs?org_identifier=${org}&stream=${stream}&stream_type=logs&period=15m&refresh=0` +
+            '&sql_mode=false&quick_mode=false&show_histogram=false',
+        );
+        await this.page.locator(`${this.queryEditor} .monaco-editor`).first().waitFor({ timeout: 60000 });
+        await this.page.locator(this.searchBarRefreshButton).click();
+        await expect(this.page.locator('[data-test="logs-search-result-logs-table"] [data-test="o2-table-row-0"]')).toBeAttached({ timeout: 60000 });
+        await expect(this.page.locator(`${this.resultsProgressBar} [role="progressbar"]`)).toHaveCount(0, { timeout: 60000 });
+    }
+
+    /** Replaces the query with `query`, runs it and waits for a 200 from `/patterns/extract`. */
+    async runPatternsQuery(query) {
+        const extracted = this.page.waitForResponse((r) => /patterns\/extract/.test(r.url()) && r.status() === 200, { timeout: 60000 });
+        await this.page.locator(`${this.queryEditor} .monaco-editor`).first().click();
+        await this.page.keyboard.press('ControlOrMeta+a');
+        await this.typeInQueryEditor(query);
+        await this.page.locator(this.searchBarRefreshButton).click();
+        await extracted;
+    }
+
+    /** Resolves a /short/<id> share link through the API and returns the long URL's query params. */
+    async sharedLinkParams(request, org, url) {
+        const match = /\/short\/([^/?#]+)/.exec(url);
+        if (!match) return this.parseUrlParams(url);
+        const response = await request.get(`${process.env.ZO_BASE_URL}/api/${org}/short/${match[1]}?type=ui`, {
+            headers: getAuthHeaders(),
+        });
+        expect(response.ok(), await response.text()).toBe(true);
+        // The API may answer with a path, so resolve it against the server.
+        return this.parseUrlParams(new URL(JSON.parse(await response.text()), process.env.ZO_BASE_URL).href);
+    }
+
     /**
      * Extract URL query parameters as an object
      * @param {string} url - The URL to parse
@@ -13912,6 +13946,40 @@ export class LogsPage {
         return await actions
             .locator('[data-test^="log-details-include-field-"], [data-test^="log-details-exclude-field-"]')
             .count();
+    }
+
+    // The clipboard is emptied first so a value left by an earlier copy cannot pass for this one.
+    async waitForCopiedText(copy) {
+        await this.page.evaluate(() => navigator.clipboard.writeText(''));
+        await copy();
+        await expect.poll(() => this.readClipboard(), { timeout: 10000 }).not.toBe('');
+        return await this.readClipboard();
+    }
+
+    /** Copy a cell's value with the Copy button in its hover actions; returns the clipboard text. */
+    async copyCellValueFromHoverActions(columnId, rowIndex = 0) {
+        return await this.waitForCopiedText(async () => {
+            const cell = this.page.locator(`td[data-test="o2-table-cell-${columnId}"]`).nth(rowIndex);
+            await cell.waitFor({ state: 'visible', timeout: 30000 });
+            await cell.hover();
+            const copyBtn = this.page
+                .locator(`[data-test="o2-table-cell-hover-actions-${columnId}"]`)
+                .locator('[data-test="logs-cell-actions-copy-btn"]');
+            await copyBtn.waitFor({ state: 'visible', timeout: 10000 });
+            await copyBtn.click();
+        });
+    }
+
+    /** Copy a cell's value with Copy in its right-click menu; returns the clipboard text. */
+    async copyCellValueFromContextMenu(columnId, rowIndex = 0) {
+        return await this.waitForCopiedText(async () => {
+            const cell = this.page.locator(`td[data-test="o2-table-cell-${columnId}"]`).nth(rowIndex);
+            await cell.waitFor({ state: 'visible', timeout: 30000 });
+            await cell.click({ button: 'right' });
+            const copyItem = this.page.locator('[data-test="log-context-menu-copy-value"]');
+            await copyItem.waitFor({ state: 'visible', timeout: 10000 });
+            await copyItem.click();
+        });
     }
 
     /** Open the logs explorer already scoped to a stream type. */
