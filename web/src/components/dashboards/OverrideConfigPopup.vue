@@ -108,6 +108,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
             <SeriesFormatControls
               :override="selectedSeries"
               :series-names="seriesNameOptions"
+              :series-match-names="seriesMatchNameOptions"
               :chart-type="chartType"
               :panel-unit="panelUnit"
               :panel-unit-custom="panelUnitCustom"
@@ -500,6 +501,11 @@ export default defineComponent({
       type: Array as PropType<string[]>,
       default: () => [],
     },
+    /** Chart mode: each query-numbered legend name mapped to the name it had before its number. */
+    seriesMatchNames: {
+      type: Object as PropType<Record<string, string>>,
+      default: () => ({}),
+    },
     chartType: {
       type: String,
       default: "line",
@@ -720,7 +726,11 @@ export default defineComponent({
     const selectedSeries = computed(() => seriesDrafts.value[selectedSeriesIdx.value] ?? null);
     const serializedSeries = computed(() => serializeSeriesOverrides(seriesDrafts.value));
 
-    const { baseNames, previewData: seriesPreviewData } = useSeriesOverridePreview({
+    const {
+      baseNames,
+      baseMatchNames,
+      previewData: seriesPreviewData,
+    } = useSeriesOverridePreview({
       active: computed(() => props.open && isChartMode.value),
       source: computed(() => props.previewSource),
       chartType: computed(() => props.chartType),
@@ -730,6 +740,9 @@ export default defineComponent({
 
     // The preview's own conversion yields the original names, which the rendered legend loses to display names.
     const seriesNameOptions = computed<string[]>(() => baseNames.value ?? props.seriesNames ?? []);
+    const seriesMatchNameOptions = computed(() =>
+      baseNames.value ? baseMatchNames.value : props.seriesMatchNames,
+    );
 
     const usedSeriesNames = computed(() =>
       seriesDrafts.value.filter((d) => d.matchBy === "name").map((d) => d.value),
@@ -825,6 +838,7 @@ export default defineComponent({
       chartPreviewRef,
       seriesPreviewData,
       seriesNameOptions,
+      seriesMatchNameOptions,
       usedSeriesNames,
       panelLineWidth,
       seriesRowLabel,

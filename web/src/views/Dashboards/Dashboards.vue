@@ -402,21 +402,21 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
                       activeFolderId !== 'default' ? 'no-dashboards-in-folder' : 'no-dashboards'
                     "
                     :title="
-                      showFavoritesOnly && !filterQuery
+                      showFavoritesOnly && !dynamicQueryModel
                         ? t('dashboard.noFavoritesTitle')
                         : undefined
                     "
                     :description="
-                      showFavoritesOnly && !filterQuery
+                      showFavoritesOnly && !dynamicQueryModel
                         ? t('dashboard.noFavoritesMessage')
                         : undefined
                     "
-                    :hide-action="showFavoritesOnly && !filterQuery"
-                    :filtered="!!filterQuery"
+                    :hide-action="showFavoritesOnly && !dynamicQueryModel"
+                    :filtered="!!dynamicQueryModel"
                     @action="
                       (id) =>
                         id === 'clear-filters'
-                          ? (filterQuery = '')
+                          ? (dynamicQueryModel = '')
                           : id === 'import'
                             ? importDashboard()
                             : id === 'templates'
@@ -431,7 +431,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
                     :active-folder-id="
                       showFavoritesOnly ? '__favorites__' : (activeFolderId ?? 'default')
                     "
-                    :filter-query="filterQuery"
+                    :filter-query="dynamicQueryModel"
                     @open-drawer="showAddDashboardFromGitHub = true"
                     @imported="refreshDashboards"
                   />
@@ -649,7 +649,6 @@ import FolderList from "@/components/common/sidebar/FolderList.vue";
 import useNotifications from "@/composables/useNotifications";
 import { debounce } from "lodash-es";
 import { convertDashboardSchemaVersion } from "@/utils/dashboard/convertDashboardSchemaVersion";
-import { useLoading } from "@/composables/useLoading";
 import { useListViewState } from "@/composables/useListViewState";
 import { useReo } from "@/services/reodotdev_analytics";
 import { useAiDashboardEvents } from "@/composables/useAiDashboardEvents";
@@ -964,7 +963,8 @@ export default defineComponent({
       offDashboardEvent(handleAiDashboardEvent);
     });
 
-    let currentSearchAbortController: AbortController | null = null;
+    // Only the newest across-folders search may write the results or end the loading state.
+    let acrossFoldersSearch: { query: string; controller: AbortController } | null = null;
     const columns = computed(() => {
       const baseColumns: OTableColumnDef[] = [
         {
@@ -1152,7 +1152,8 @@ export default defineComponent({
           loading.value = false;
           // The landing run is the return-from-detail restore, which keeps the saved cross-folder search.
           if (switching) searchAcrossFolders.value = false;
-          else if (searchAcrossFolders.value && searchQuery.value) void runAcrossFoldersSearch();
+          else if (searchAcrossFolders.value && searchQuery.value)
+            void runAcrossFoldersSearch(searchQuery.value);
           showFolder(baseQuery);
         }
       },
@@ -1163,38 +1164,35 @@ export default defineComponent({
       if (!enabled && activeFolderId.value === PUBLIC_LINKS_FOLDER_ID) leavePublicLinks();
     });
 
-    watch(searchQuery, async (newQuery) => {
-      if (newQuery) {
-        loading.value = true;
-      } else {
-        // Query cleared — reset state and stop the skeleton.
+    watch(searchQuery, (newQuery) => {
+      // Switching to All folders starts its search before this watcher runs; a second one would repeat it.
+      if (newQuery && newQuery === acrossFoldersSearch?.query) return;
+      cancelAcrossFoldersSearch();
+      if (!newQuery) {
+        debouncedSearch.cancel();
         filteredResults.value = [];
         loading.value = false;
+        return;
       }
-      await debouncedSearch(newQuery);
-      if (searchQuery.value == "") {
-        filteredResults.value = [];
-      }
+      loading.value = true;
+      debouncedSearch(newQuery);
     });
 
-    const runAcrossFoldersSearch = async () => {
+    const cancelAcrossFoldersSearch = () => {
+      acrossFoldersSearch?.controller.abort();
+      acrossFoldersSearch = null;
+    };
+
+    const runAcrossFoldersSearch = async (query: string) => {
+      cancelAcrossFoldersSearch();
+      const search = { query, controller: new AbortController() };
+      acrossFoldersSearch = search;
       loading.value = true;
-      try {
-        // Cancel any in-flight search
-        if (currentSearchAbortController) {
-          currentSearchAbortController.abort();
-        }
-        currentSearchAbortController = new AbortController();
-        const searchResults = await fetchSearchResults.execute(searchQuery.value);
-        // fetchSearchResults resolves undefined when the request fails.
-        filteredResults.value = toRaw(searchResults ?? []);
-      } catch (error) {
-        if (asCaughtError(error).name !== "AbortError") {
-          filteredResults.value = [];
-        }
-      } finally {
-        loading.value = false;
-      }
+      const results = await fetchSearchResults(query, search.controller.signal);
+      if (acrossFoldersSearch !== search) return;
+      acrossFoldersSearch = null;
+      filteredResults.value = results;
+      loading.value = false;
     };
 
     watch(searchAcrossFolders, async (newVal) => {
@@ -1205,7 +1203,7 @@ export default defineComponent({
           filterQuery.value = "";
         }
         if (searchQuery.value) {
-          await runAcrossFoldersSearch();
+          await runAcrossFoldersSearch(searchQuery.value);
         } else {
           // If no search query, clear filtered results
           filteredResults.value = [];
@@ -1232,11 +1230,7 @@ export default defineComponent({
         debouncedSearch.cancel();
       }
 
-      // Cancel any in-flight search requests
-      if (currentSearchAbortController) {
-        currentSearchAbortController.abort();
-        currentSearchAbortController = null;
-      }
+      cancelAcrossFoldersSearch();
 
       // Clear reactive refs to prevent memory leaks
       if (oTableRef.value) {
@@ -1701,10 +1695,11 @@ export default defineComponent({
       },
     });
 
-    const fetchSearchResults = useLoading(async (query: string) => {
-      //this is used for showing search msg when user tries to toggle every time before searching across folders
+    const fetchSearchResults = async (
+      query: string,
+      signal: AbortSignal,
+    ): Promise<DashboardSearchResult[]> => {
       try {
-        //here we are directly calling the dashboard service to get the search results
         const response = await dashboardService.list(
           0,
           1000,
@@ -1714,38 +1709,26 @@ export default defineComponent({
           store.state.selectedOrganization.identifier,
           "",
           query,
+          { signal },
         );
-        if (response.config.params.title != searchQuery.value) {
-          return [];
-        }
-
-        const migratedDashboards = response.data.dashboards.map((dashboard: any) => ({
+        return response.data.dashboards.map((dashboard: any) => ({
           dashboard: convertDashboardSchemaVersion(dashboard["v" + dashboard.version]),
           hash: dashboard.hash.toString(),
           folder_id: dashboard.folder_id,
           folder_name: dashboard.folder_name,
         }));
-
-        return migratedDashboards;
       } catch (error) {
-        if (asCaughtError(error).response?.status === 403) return;
-        showErrorNotification(
-          raw(asCaughtError(error).message ?? t("dashboard.dashboards.errorFetchingSearch")),
-        );
+        // An aborted search was replaced, and the newer one reports its own outcome.
+        if (!signal.aborted && asCaughtError(error).response?.status !== 403) {
+          showErrorNotification(
+            raw(asCaughtError(error).message ?? t("dashboard.dashboards.errorFetchingSearch")),
+          );
+        }
+        return [];
       }
-    });
-    //this debounce search only makes the search call after 600ms of user input
+    };
 
-    const debouncedSearch = debounce(async (query) => {
-      if (!query) return;
-      loading.value = true;
-      try {
-        const results = await fetchSearchResults.execute(query);
-        filteredResults.value = toRaw(results ?? []);
-      } finally {
-        loading.value = false;
-      }
-    }, 600);
+    const debouncedSearch = debounce((query: string) => void runAcrossFoldersSearch(query), 600);
 
     const activeFolderToMove = computed(() => {
       return selectedDashboardToMove.value?.folder_id
@@ -2194,7 +2177,6 @@ export default defineComponent({
       handleDashboardMoved,
       searchAcrossFolders,
       searchQuery,
-      fetchSearchResults,
       debouncedSearch,
       filteredResults,
       activeFolderToMove,
