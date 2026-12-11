@@ -925,6 +925,7 @@ import OSeparator from "@/lib/core/Separator/OSeparator.vue";
 import { isCrossLinkingEnabledForStream } from "@/utils/crossLinking";
 import { inheritedRetentionDays } from "@/utils/dataRetention";
 import type { AcceptableValue } from "reka-ui";
+import { useRoute } from "vue-router";
 
 const defaultValue: any = () => {
   return {
@@ -1070,7 +1071,10 @@ export default defineComponent({
     const newSchemaFields = newSchemaFieldsForm.useStore(
       (s: any) => s.values.newSchemaFields ?? [],
     );
-    const activeMainTab = ref("schemaSettings");
+    const route = useRoute();
+    const activeMainTab = ref(
+      route?.query.dialog_tab === "configuration" ? "configuration" : "schemaSettings",
+    );
     let previousSchemaVersion: any = null;
     const approxPartition = ref(false);
     const dynamicPartition = ref(false);
