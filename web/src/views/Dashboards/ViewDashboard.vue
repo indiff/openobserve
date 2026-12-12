@@ -637,6 +637,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
           :selectedDateForViewPanel="selectedDate"
           :allowAlertCreation="true"
           :allowPointExplore="!store.state.printMode && !kioskMode"
+          :autoTooltipTimeFormat="true"
           @onDeletePanel="onDeletePanel"
           @onMovePanel="onMovePanel"
           @updated:data-zoom="onDataZoom"
@@ -850,6 +851,7 @@ import { useDraftLabel } from "@/components/common/drafts/useDraftLabel";
 import { useLoading } from "@/composables/useLoading";
 import { cloneDeep, isEqual } from "lodash-es";
 import { panelRefreshTargets } from "@/utils/dashboard/convertCustomChartData";
+import { findPanelById } from "@/utils/dashboard/findPanel";
 import { getUUID } from "@/utils/zincutils";
 import { createDashboardsContextProvider, contextRegistry } from "@/composables/contextProviders";
 import {
@@ -1018,7 +1020,8 @@ export default defineComponent({
       error: () => false,
     };
 
-    const { showPositiveNotification, showErrorNotification } = useNotifications();
+    const { showPositiveNotification, showErrorNotification, showWarningNotification } =
+      useNotifications();
     const saveConflict = useDashboardSaveConflict();
 
     // Variables manager will be initialized by RenderDashboardCharts
@@ -1172,6 +1175,11 @@ export default defineComponent({
     const selectedTabId: any = ref(route.query.tab ?? null);
     // provide it to child components
     provide("selectedTabId", selectedTabId);
+
+    // The panel a link's panelId opens in View Panel; the URL keeps panelId only while that view is open.
+    const linkedPanelId = ref<string | null>(
+      route.query.panelId ? String(route.query.panelId) : null,
+    );
 
     const { isAutoRunAvailable, isAutoRunOn, toggleAutoRun } = useAutoRunToggle();
     // A wall screen has no Refresh button to apply a variable change, so kiosk applies it live.
@@ -1382,6 +1390,43 @@ export default defineComponent({
     // A query-only replace resolves against this view and would cancel a pending redirect to the list.
     let isLeavingForList = false;
 
+    const dropLinkedPanel = () => {
+      linkedPanelId.value = null;
+      if (route.query.panelId === undefined) return;
+      const { panelId: _dropped, ...query } = route.query;
+      router.replace({ query });
+    };
+
+    // A panelId this dashboard lacks is dropped with a warning, so the dashboard opens as usual.
+    const resolveLinkedPanel = (dashboard: any) => {
+      if (!linkedPanelId.value) return undefined;
+      const linked = findPanelById(dashboard, linkedPanelId.value, route.query.tab);
+      if (!linked) {
+        showWarningNotification(t("dashboard.viewDashboard.linkedPanelNotFound"));
+        dropLinkedPanel();
+      }
+      return linked;
+    };
+
+    // ViewPanel reads its tab from the URL as it mounts, so the linked panel waits for the URL to show it.
+    watch(
+      () =>
+        !!linkedPanelId.value &&
+        route.query.tab === selectedTabId.value &&
+        !!renderDashboardChartsRef.value,
+      () => renderDashboardChartsRef.value.onViewPanel(linkedPanelId.value),
+      { once: true },
+    );
+
+    // Sync, so an edit that closes View Panel and then navigates starts after this replace and wins.
+    watch(
+      () => renderDashboardChartsRef.value?.showViewPanel,
+      (open, wasOpen) => {
+        if (wasOpen && !open && linkedPanelId.value) dropLinkedPanel();
+      },
+      { flush: "sync" },
+    );
+
     const loadDashboard = async (onlyIfRequired = false) => {
       zonePendingPanels.value = {};
       // check if drilldown or soft-refresh request
@@ -1482,8 +1527,10 @@ export default defineComponent({
 
       // set selected tab from query params
       const selectedTab = dashboard?.tabs?.find((tab: any) => tab.tabId === route.query.tab);
+      const linkedPanel = resolveLinkedPanel(dashboard);
 
-      selectedTabId.value = selectedTab ? selectedTab.tabId : dashboard?.tabs?.[0]?.tabId;
+      selectedTabId.value =
+        linkedPanel?.tab.tabId ?? (selectedTab ? selectedTab.tabId : dashboard?.tabs?.[0]?.tabId);
 
       // if variables data is null, set it to empty list
       if (!(dashboard?.variables && dashboard?.variables?.list.length)) {
@@ -2107,6 +2154,8 @@ export default defineComponent({
       () => route.query.tab,
       (newTabId) => {
         if (newTabId && newTabId !== selectedTabId.value) {
+          // A drilldown to another tab leaves panelId out; the URL sync must not write it back.
+          if (route.query.panelId === undefined) linkedPanelId.value = null;
           selectedTabId.value = newTabId;
           // Variable re-reading is handled by the var-* watcher below
         }
@@ -2122,6 +2171,8 @@ export default defineComponent({
         if (!oldDashboardId) return;
         if (newDashboardId && newDashboardId !== oldDashboardId) {
           openingUrlRefresh = { value: route.query.refresh };
+          // Only an opening link's panelId opens View Panel; a drilldown carries the old dashboard's.
+          dropLinkedPanel();
           isDashboardLoading.value = true;
           try {
             await loadDashboard();
@@ -2653,6 +2704,7 @@ export default defineComponent({
           print: store.state.printMode,
           searchtype: route.query.searchtype,
           ...cellParams, // Keep cell-explorer deep link intact
+          ...(linkedPanelId.value ? { panelId: linkedPanelId.value } : {}),
           ...(kioskMode.value
             ? { ...pickKioskParams(route.query), ...pickPlaylistParams(route.query) }
             : {}),

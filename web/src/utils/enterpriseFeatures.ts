@@ -415,8 +415,32 @@ export function lockedMessage(key: FeatureKey): I18nText {
     : gt("enterpriseFeature.locked", { feature: gt(gate.labelKey) });
 }
 
-/** Router location of the locked-feature page for `key`, keeping the org and the page being left. */
+/** True for a build that is neither Enterprise nor Cloud, where Enterprise features are hidden. */
+export function isOssBuild(context: FeatureGateContext = buildFeatureGateContext()): boolean {
+  return !context.isEnterprise && !context.isCloud;
+}
+
+/** The not-found page at the URL being left, so the address bar keeps what the user typed. */
+export function notFoundLocation(to: any) {
+  return {
+    name: "notFound",
+    params: {
+      catchAll: String(to.path ?? "")
+        .split("/")
+        .filter(Boolean),
+    },
+    query: to.query,
+    hash: to.hash,
+    replace: true,
+  };
+}
+
+/**
+ * Where a guard sends a user who may not open `key`'s page: the not-found
+ * page when the feature is hidden in this build, else the locked-feature page.
+ */
 export function featureLockedLocation(key: FeatureKey, to: any) {
+  if (isOssBuild()) return notFoundLocation(to);
   return {
     name: "enterpriseFeatureLocked",
     query: { feature: key, org_identifier: to.query?.org_identifier, redirect: to.fullPath },
@@ -424,16 +448,8 @@ export function featureLockedLocation(key: FeatureKey, to: any) {
 }
 
 /**
- * Wraps a route guard so navigation redirects to the shared locked-feature
- * page instead of proceeding, when `key` isn't unlocked. Must be a GUARD, not
- * a choice of `component:` — vue-router permanently caches a route's first-
- * resolved lazy component (`extractComponentsGuards`:
- * `record.components[name] = resolvedComponent`), so picking between two
- * components would freeze at whichever resolved first. A guard re-runs every
- * navigation, so it can safely depend on state that's still loading.
- *
- * `getContext` defaults to the edition-only context (no `rbac` dependency);
- * pass one that reads `store.state.zoConfig` for a route whose key needs it.
+ * Must be a guard, not a `component:` choice: vue-router caches the first-resolved lazy
+ * component, while a guard re-runs on every navigation.
  */
 export function withFeatureGate(
   key: FeatureKey,
