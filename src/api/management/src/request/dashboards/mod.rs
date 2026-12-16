@@ -23,7 +23,7 @@ use db::dashboards as dashboards_db;
 use hashbrown::HashMap;
 use openobserve_api_common::extractors::Headers;
 #[cfg(feature = "enterprise")]
-use openobserve_core::auth::check_permissions;
+use openobserve_core::auth::try_check_permissions;
 use openobserve_core::{auth::UserEmail, dashboards};
 
 use crate::{
@@ -101,8 +101,19 @@ pub async fn create_dashboard(
         Ok(saved) => saved,
         Err(err) => return err.into(),
     };
+    let id = saved
+        .dashboard_id()
+        .filter(|id| !id.is_empty())
+        .map(str::to_string);
     let resp_body: DashboardResponseBody = saved.into();
-    MetaHttpResponse::json(resp_body)
+    let response = MetaHttpResponse::json(resp_body);
+    match id {
+        Some(id) => {
+            let object_type = config::meta::audit::ObjectType::Dashboard;
+            config::meta::audit::AuditChange::created(object_type, id).attach(response)
+        }
+        None => response,
+    }
 }
 
 /// UpdateDashboard
@@ -346,7 +357,7 @@ pub async fn delete_dashboard_bulk(
 
     #[cfg(feature = "enterprise")]
     for id in &req.ids {
-        if !check_permissions(
+        let answer = try_check_permissions(
             id,
             &org_id,
             &_user_id,
@@ -357,9 +368,11 @@ pub async fn delete_dashboard_bulk(
             true,
             false,
         )
-        .await
+        .await;
+        if let Err(res) =
+            openobserve_core::authz::unavailable::require_permission(answer, "Unauthorized Access")
         {
-            return MetaHttpResponse::forbidden("Unauthorized Access");
+            return res;
         }
     }
 

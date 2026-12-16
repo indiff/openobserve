@@ -855,10 +855,22 @@ watch(popoverOpen, (open) => {
 watch(filteredOptions, () => {
   highlightedIndex.value = -1;
 });
+// A consumer resets its pages on open and on a new term, so the end must be reachable again at the same height.
+let reachedEndAtHeight = -1;
 // The list opens scrolled to the current value; a search keeping that offset hides its best matches above the fold.
 watch(searchTerm, () => {
   if (listboxScrollEl.value) listboxScrollEl.value.scrollTop = 0;
+  reachedEndAtHeight = -1;
 });
+
+// Fires a little before the true end, and once per list height, so one scroll never appends several pages.
+function onListboxScroll(event: Event) {
+  const el = event.target as HTMLElement;
+  const nearEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - el.clientHeight / 4;
+  if (!nearEnd || el.scrollHeight === reachedEndAtHeight) return;
+  reachedEndAtHeight = el.scrollHeight;
+  emit("reach-end");
+}
 
 function scrollHighlightedIntoView() {
   if (highlightedIndex.value < 0 || !listboxScrollEl.value) return;
@@ -1156,8 +1168,10 @@ function cancelTriggerMoveCheck() {
 
 // Type-ahead, label clicks, focus(), Escape and picks set popoverOpen directly and Reka never reports them.
 watch(popoverOpen, (open, wasOpen) => {
-  if (open && !wasOpen) emit("open");
-  else if (!open && wasOpen) emit("close");
+  if (open && !wasOpen) {
+    reachedEndAtHeight = -1;
+    emit("open");
+  } else if (!open && wasOpen) emit("close");
 });
 
 watch(isOpen, (open) => {
@@ -1443,8 +1457,8 @@ const fieldWidthClass = computed(() => {
                         : 'ps-3',
                     'bg-select-bg',
                     hasError
-                      ? 'border-select-border-error focus:ring-select-border-error/30 data-[state=open]:ring-select-border-error/30 focus:ring-[0.125rem] data-[state=open]:ring-[0.125rem]'
-                      : 'border-select-border hover:border-select-border-hover focus:border-select-border-focus focus:ring-focus-ring-accent data-[state=open]:border-select-border-focus data-[state=open]:ring-focus-ring-accent focus:ring-[0.125rem] data-[state=open]:ring-[0.125rem]',
+                      ? 'border-select-border-error focus:ring-select-border-error data-[state=open]:ring-select-border-error focus:ring-[0.0625rem] data-[state=open]:ring-[0.0625rem]'
+                      : 'border-select-border hover:border-select-border-hover focus:border-select-border-focus focus:ring-focus-ring-accent data-[state=open]:border-select-border-focus data-[state=open]:ring-focus-ring-accent focus:ring-[0.0625rem] data-[state=open]:ring-[0.0625rem]',
                     /* Keep the red error border on focus; focus border color applies only when there's no error. */
                     'focus:outline-none',
                     'transition-[color,background-color,border-color,box-shadow] duration-150',
@@ -1712,6 +1726,7 @@ const fieldWidthClass = computed(() => {
                 <div
                   ref="listboxScrollEl"
                   role="listbox"
+                  @scroll.passive="onListboxScroll"
                   :aria-multiselectable="multiple || undefined"
                   :aria-label="($attrs['aria-label'] as string | undefined) || label || undefined"
                   :class="[
@@ -2162,8 +2177,8 @@ const fieldWidthClass = computed(() => {
                   labelPosition === 'inside' && label ? '' : 'ps-3',
                   'bg-select-bg',
                   hasError
-                    ? 'border-select-border-error focus:ring-select-border-error/30 data-[state=open]:ring-select-border-error/30 focus:ring-[0.125rem] data-[state=open]:ring-[0.125rem]'
-                    : 'border-select-border hover:border-select-border-hover focus:border-select-border-focus focus:ring-focus-ring-accent data-[state=open]:border-select-border-focus data-[state=open]:ring-focus-ring-accent focus:ring-[0.125rem] data-[state=open]:ring-[0.125rem]',
+                    ? 'border-select-border-error focus:ring-select-border-error data-[state=open]:ring-select-border-error focus:ring-[0.0625rem] data-[state=open]:ring-[0.0625rem]'
+                    : 'border-select-border hover:border-select-border-hover focus:border-select-border-focus focus:ring-focus-ring-accent data-[state=open]:border-select-border-focus data-[state=open]:ring-focus-ring-accent focus:ring-[0.0625rem] data-[state=open]:ring-[0.0625rem]',
                   /* Keep the red error border on focus; focus border color applies only when there's no error. */
                   'focus:outline-none',
                   'transition-[color,background-color,border-color,box-shadow] duration-150',

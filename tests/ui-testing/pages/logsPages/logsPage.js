@@ -564,6 +564,8 @@ export class LogsPage {
         // The settled status dot is the only analyze-mode id besides the in-flight elapsed counter.
         this.queryPlanAnalyzeSettled = `${this.queryPlanDialog} [data-test^="query-plan-mode-analyze-"]:not([data-test$="-elapsed"])`;
         this.queryPlanModeAnalyzeDone = `${this.queryPlanDialog} [data-test="query-plan-mode-analyze-done"]`;
+        this.queryPlanModeAnalyzeFailed = `${this.queryPlanDialog} [data-test="query-plan-mode-analyze-failed"]`;
+        this.queryPlanAnalyzeNotice = `${this.queryPlanDialog} [data-test="query-plan-analyze-notice"]`;
         this.queryPlanAnalyzeWarning = `${this.queryPlanDialog} [data-test="query-plan-analyze-warning"]`;
         this.queryPlanAnalyzeBarWarning = `${this.queryPlanDialog} [data-test="query-plan-analyze-bar-warning"]`;
         this.queryPlanAnalyzeBarSuccess = `${this.queryPlanDialog} [data-test="query-plan-analyze-bar-success"]`;
@@ -3905,6 +3907,32 @@ export class LogsPage {
         }, orgId);
     }
 
+    async getPersistedStreamType(orgId = getOrgIdentifier()) {
+        return await this.page.evaluate((id) => localStorage.getItem(`oo_logs_stream_type_${id}`), orgId);
+    }
+
+    /** Serves the GET logs stream list with only the named streams, stamped with the given doc_time_max because real stats land only after the WAL flush. */
+    async mockLogsStreamList(docTimeMaxByName) {
+        await this.page.route(/\/api\/[^/]+\/streams(\?|$)/, async (route) => {
+            const request = route.request();
+            if (request.method() !== 'GET' || !request.url().includes('type=logs')) return route.continue();
+            const response = await route.fetch();
+            const body = await response.json().catch(() => null);
+            if (!body || !Array.isArray(body.list)) return route.fulfill({ response });
+            body.list = body.list
+                .filter((entry) => docTimeMaxByName[entry.name])
+                .map((entry) => ({
+                    ...entry,
+                    stats: {
+                        ...(entry.stats || {}),
+                        doc_time_min: docTimeMaxByName[entry.name] - 2e6,
+                        doc_time_max: docTimeMaxByName[entry.name],
+                    },
+                }));
+            return route.fulfill({ response, json: body });
+        });
+    }
+
     async expectSelectStreamPrompt() {
         await expect(this.page.locator(this.noStreamHero)).toBeVisible({ timeout: 20000 });
         await expect(this.page.locator(this.selectStreamCard)).toBeVisible();
@@ -4326,6 +4354,14 @@ export class LogsPage {
         await tab.click();
         testLogger.info('Clicked Correlated Metrics tab');
         await this.page.waitForTimeout(1000);
+    }
+
+    getCorrelatedTracesView() {
+        return this.page.locator('.telemetry-correlation-traces').first();
+    }
+
+    getCorrelationNoTracesState() {
+        return this.page.locator('[data-test^="correlation-no-traces-state"]');
     }
 
     /**
@@ -6321,6 +6357,8 @@ export class LogsPage {
         } else {
             testLogger.info('Quick Mode is already OFF');
             await this.page.keyboard.press('Escape').catch(() => {});
+            // The closed menu hands focus back to its trigger a timer tick after it unmounts; a menu opened before that loses focus and closes.
+            await expect(this.page.locator(this.utilitiesMenuButton)).toBeFocused();
         }
 
         // Check if there's a direct include button (newer UI)
@@ -9281,6 +9319,22 @@ export class LogsPage {
         );
     }
 
+    /** Captured histogram frames that carry search_response_metadata, whole (getHistogramMetadata returns only their results). */
+    async getHistogramMetadataFrames() {
+        return (await this.getHistogramFrames()).filter((frame) => frame?.results);
+    }
+
+    /** Total of the drawn histogram bars and whether the histogram is still loading, read from searchObj. */
+    async getHistogramBarState() {
+        return await this._mutateSearchObj((searchObj) => ({
+            bars: (searchObj.data.queryResults.aggs || []).reduce(
+                (sum, bucket) => sum + Number(bucket.zo_sql_num || 0),
+                0,
+            ),
+            loading: !!searchObj.loadingHistogram,
+        }));
+    }
+
     async clickVrlToggleButton() {
         await this.toggleQueryModeEditor();
         testLogger.info('Opened the VRL/function editor');
@@ -10704,6 +10758,10 @@ export class LogsPage {
         testLogger.info(`Visualize tab content visible: ${result}`);
     }
 
+    getVisualizeToggle() {
+        return this.page.locator(this.visualizeToggle);
+    }
+
     /**
      * Expect the Visualize toggle to be in a disabled state.
      */
@@ -11967,6 +12025,13 @@ export class LogsPage {
     async expectAnalyzeShownAsPartial() {
         await expect(this.page.locator(this.queryPlanAnalyzeBarWarning)).toBeVisible();
         await expect(this.page.locator(this.queryPlanAnalyzeWarning)).toBeVisible();
+        await expect(this.page.locator(this.queryPlanAnalyzeBarSuccess)).toHaveCount(0);
+    }
+
+    /** A failed EXPLAIN ANALYZE run must show the failed marker and the error notice, never the success bar. */
+    async expectAnalyzeShownAsFailed() {
+        await expect(this.page.locator(this.queryPlanModeAnalyzeFailed)).toBeVisible();
+        await expect(this.page.locator(this.queryPlanAnalyzeNotice)).toBeVisible();
         await expect(this.page.locator(this.queryPlanAnalyzeBarSuccess)).toHaveCount(0);
     }
 
@@ -13657,16 +13722,16 @@ export class LogsPage {
         return id;
     }
 
-    async setStreamMaxQueryRangeViaApi(streamName, hours) {
+    async setStreamMaxQueryRangeViaApi(streamName, hours, streamType = 'logs') {
         const orgId = getOrgIdentifier() || 'default';
         const base = process.env.INGESTION_URL.replace(/\/$/, '');
-        const res = await this.page.request.put(`${base}/api/${orgId}/streams/${streamName}/settings?type=logs`, {
+        const res = await this.page.request.put(`${base}/api/${orgId}/streams/${streamName}/settings?type=${streamType}`, {
             headers: getAuthHeaders(),
             data: { max_query_range: hours },
         });
         expect(res.ok(), `set max_query_range=${hours} on ${streamName} -> ${res.status()}`).toBe(true);
         await expect.poll(async () => {
-            const schema = await this.page.request.get(`${base}/api/${orgId}/streams/${streamName}/schema?type=logs`, { headers: getAuthHeaders() });
+            const schema = await this.page.request.get(`${base}/api/${orgId}/streams/${streamName}/schema?type=${streamType}`, { headers: getAuthHeaders() });
             return schema.ok() ? (await schema.json())?.settings?.max_query_range ?? 0 : null;
         }, { timeout: 15000 }).toBe(hours);
     }
@@ -15406,6 +15471,12 @@ export class LogsPage {
 
     recentSearchesFocusDropdown() {
         return this.page.locator('[data-test="recent-searches-focus-dropdown"]');
+    }
+
+    /** ArrowDown from an empty editor hands keyboard focus to the first recent-searches row. */
+    async focusFirstRecentSearchRow() {
+        await this.page.keyboard.press('ArrowDown');
+        await expect(this.recentSearchesFocusDropdown().locator('[data-recent-row]:focus')).toHaveCount(1);
     }
 
     async getRecentFocusRowTimes() {

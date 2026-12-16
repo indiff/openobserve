@@ -224,6 +224,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
                         data-test="logs-search-no-stream-selected-text"
                         @select-stream="onSelectStream"
                         @pick-stream="onPickStream"
+                        @search-field="onSearchField"
                       />
                     </div>
                     <div
@@ -610,6 +611,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
                     data-test="logs-drill-down-no-stream-selected-text"
                     @select-stream="onSelectStream"
                     @pick-stream="onPickStream"
+                    @search-field="onSearchField"
                   />
                   <LogsErrorState
                     v-else-if="searchObj.data.filterErrMsg !== '' && searchObj.loading === false"
@@ -872,7 +874,11 @@ import {
   extractWhereClause,
 } from "@/utils/query/sqlUtils";
 import { buildColumnIdentifierAst, quoteSqlIdentifierIfNeeded } from "@/utils/query/sqlIdentifiers";
-import { replaceSelectFieldList } from "@/utils/query/quickModeFieldList";
+import {
+  armSelectList,
+  fieldNamesOfStream,
+  replaceSelectFieldList,
+} from "@/utils/query/quickModeFieldList";
 import { hasLineComment } from "@/utils/query/sqlComments";
 import { quoteIdent } from "@/utils/security/sql";
 import useNotifications from "@/composables/useNotifications";
@@ -885,6 +891,7 @@ import { shouldReloadStreamFieldsForVisualize } from "@/utils/logs/visualizeStre
 import { pruneInterestingFields } from "@/utils/logs/interestingFields";
 import useAiChat from "@/composables/useAiChat";
 import { logsUtils } from "@/composables/useLogs/logsUtils";
+import { addLogsCellFilter } from "@/components/common/fieldPanel/logs/logsValueFilters";
 import { onBeforeAppReload } from "@/utils/beforeAppReload";
 import { searchState } from "@/composables/useLogs/searchState";
 import { useSearchStream } from "@/composables/useLogs/useSearchStream";
@@ -923,6 +930,7 @@ import FirstDataPanel from "@/components/ingestion/FirstDataPanel.vue";
 import AnomalyOriginBanner from "@/components/alerts/AnomalyOriginBanner.vue";
 import type { FirstEventResult } from "@/composables/firstEvent/useFirstEventWatch";
 import LogsNoStreamState from "@/plugins/logs/LogsNoStreamState.vue";
+import { buildConditionsFilter, type FieldFirstSearch } from "@/utils/logs/fieldFirstSearch";
 import LogsErrorState from "@/plugins/logs/LogsErrorState.vue";
 import LogsNoFtsPanel from "@/plugins/logs/LogsNoFtsPanel.vue";
 import LogsMissingStreamBanner from "@/plugins/logs/LogsMissingStreamBanner.vue";
@@ -2308,6 +2316,19 @@ export default defineComponent({
             if (skipped.length) showInfoNotification(searchObj.data.missingStreamMessage);
             let arms = 0;
 
+            const fieldRows = searchObj.data.stream?.selectedStreamFields ?? [];
+            if (fieldRows.length > 0) {
+              pruneInterestingFields(searchObj.data.stream.interestingFieldList, fieldRows);
+            }
+            const quickFields = searchObj.meta.quickMode
+              ? searchObj.data.stream.interestingFieldList
+              : [];
+            // An arm that names a field its stream lacks fails the whole UNION; one stream owns every row.
+            const armFields = (stream: string): Set<string> =>
+              streams.length > 1
+                ? fieldNamesOfStream(fieldRows, stream)
+                : new Set(fieldRows.map((row: { name: string }) => row.name));
+
             streams.forEach((stream: string, index: number) => {
               if (skipped.includes(stream)) return;
               // BY NAME merges differing columns; ALL keeps events duplicated across streams.
@@ -2323,45 +2344,9 @@ export default defineComponent({
                 : rewrite
                   ? `WHERE ${rewrite}`
                   : whereClause;
-              searchObj.data.query += `SELECT [FIELD_LIST]${selectFields} FROM "${stream}" ${armWhere}`;
+              const fieldList = armSelectList(quickFields, armFields(stream));
+              searchObj.data.query += `SELECT ${fieldList}${selectFields} FROM "${stream}" ${armWhere}`;
             });
-
-            if (
-              !searchObj.data.stream?.selectedStreamFields?.length &&
-              searchObj.data?.stream?.selectedStream?.[0]
-            ) {
-              const streamData: any = getStream(
-                searchObj.data.stream.selectedStream[0],
-                searchObj.data.stream.streamType || "logs",
-                true,
-              );
-              if (streamData.schema) searchObj.data.stream.selectedStreamFields = streamData.schema;
-            }
-
-            if (searchObj.data.stream?.selectedStreamFields?.length > 0) {
-              pruneInterestingFields(
-                searchObj.data.stream.interestingFieldList,
-                searchObj.data.stream.selectedStreamFields,
-              );
-
-              if (
-                searchObj.data.stream.interestingFieldList.length > 0 &&
-                searchObj.meta.quickMode
-              ) {
-                searchObj.data.query = searchObj.data.query.replace(
-                  /\[FIELD_LIST\]/g,
-                  searchObj.data.stream.interestingFieldList
-                    .map((field: string) => quoteSqlIdentifierIfNeeded(field))
-                    .join(","),
-                );
-              } else {
-                searchObj.data.query = searchObj.data.query.replace(/\[FIELD_LIST\]/g, "*");
-              }
-            } else {
-              // Schema not yet loaded — fall back to SELECT * to avoid leaving
-              // the [FIELD_LIST] placeholder literal in the query
-              searchObj.data.query = searchObj.data.query.replace(/\[FIELD_LIST\]/g, "*");
-            }
           }
 
           searchObj.data.editorValue = searchObj.data.query;
@@ -2957,6 +2942,65 @@ export default defineComponent({
       onStreamChange("", { origin: "selector" });
     };
 
+    // Fires when the run ends without an error, with whether it found rows, so the funnel can tell useful searches from empty ones.
+    const trackFieldSearch = (request: FieldFirstSearch, mode: "sql" | "builder") => {
+      let started = searchObj.loading === true;
+      const stop = watch(
+        () => searchObj.loading,
+        (loading) => {
+          if (loading) {
+            started = true;
+            return;
+          }
+          if (!started) return;
+          stop();
+          if (searchObj.data.errorMsg) return;
+          analytics.track("logs_field_search_run", {
+            mode,
+            has_results: (searchObj.data.queryResults?.hits?.length ?? 0) > 0,
+            conditions: request.conditions.length,
+            streams: request.streams.length,
+          });
+        },
+      );
+    };
+
+    const onSearchField = async (request: FieldFirstSearch) => {
+      const sameStreams = (names: string[]) => [...names].sort().join();
+      // Drill down cannot run SQL and Patterns takes one stream, while this search can span several.
+      if (searchObj.meta.logsVisualizeToggle !== "logs")
+        await searchBarRef.value?.onLogsVisualizeToggleUpdate?.("logs");
+      searchObj.data.stream.selectedStream = request.streams;
+      if (request.sql) {
+        // Marked manual, so the SQL-mode watcher does not rewrite the query this search is about to set.
+        searchObj.meta.sqlModeManualTrigger = true;
+        searchBarRef.value?.setSqlMode?.(true);
+      }
+      if (request.sql && searchObj.meta.sqlMode === true) {
+        await nextTick();
+        await onStreamChange(request.sql, { origin: "selector" });
+        if (sameStreams(searchObj.data.stream.selectedStream) !== sameStreams(request.streams))
+          return;
+        trackFieldSearch(request, "sql");
+        // Without query_on_stream_selection the switch above has already run it.
+        if (store.state.zoConfig.query_on_stream_selection)
+          searchBarRef.value?.handleRunQueryFn?.();
+        return;
+      }
+      // The filter goes in after the stream switch, which rebuilds the query from scratch.
+      await onStreamChange("", { origin: "selector" });
+      // A pick made while the schemas loaded wins over this one.
+      if (sameStreams(searchObj.data.stream.selectedStream) !== sameStreams(request.streams))
+        return;
+      searchObj.data.stream.addToFilter = buildConditionsFilter(
+        request.conditions,
+        searchObj.meta.sqlMode === true,
+      );
+      await nextTick();
+      trackFieldSearch(request, "builder");
+      searchBarRef.value?.handleRunQueryFn?.();
+    };
+
     const firstDataArrival = ref<FirstEventResult | null>(null);
     // query_on_stream_selection leaves the selection empty, so the arrival names the stream and its range itself
     const onFirstDataDetected = async (result: FirstEventResult) => {
@@ -3286,7 +3330,6 @@ export default defineComponent({
 
     const handleQuickModeChange = () => {
       if (searchObj.meta.quickMode == true) {
-        let field_list: string = "*";
         // Guarded: pruning before the fields load would wipe the user's interesting fields.
         if (searchObj.data.stream.selectedStreamFields?.length > 0) {
           pruneInterestingFields(
@@ -3294,13 +3337,16 @@ export default defineComponent({
             searchObj.data.stream.selectedStreamFields,
           );
         }
-        if (searchObj.data.stream.interestingFieldList.length > 0) {
-          field_list = searchObj.data.stream.interestingFieldList
-            .map((field: string) => quoteSqlIdentifierIfNeeded(field))
-            .join(",");
-        }
         if (searchObj.meta.sqlMode == true) {
-          searchObj.data.query = replaceSelectFieldList(searchObj.data.query, field_list);
+          const rows = searchObj.data.stream.selectedStreamFields;
+          const interesting = searchObj.data.stream.interestingFieldList;
+          // An arm that names a field its stream lacks fails the whole UNION, so each arm gets its own list.
+          const fieldList =
+            searchObj.data.stream.selectedStream.length > 1
+              ? (stream: string) => armSelectList(interesting, fieldNamesOfStream(rows, stream))
+              : interesting.map((field: string) => quoteSqlIdentifierIfNeeded(field)).join(",") ||
+                "*";
+          searchObj.data.query = replaceSelectFieldList(searchObj.data.query, fieldList);
           setQuery(searchObj.meta.quickMode);
         }
       }
@@ -4026,6 +4072,8 @@ export default defineComponent({
     watch(() => dashboardPanelData.data, debouncedUpdateChartConfig, {
       deep: true,
     });
+    // The panel data is shared with the next logs page, so a queued copy must not land on it.
+    onBeforeUnmount(() => debouncedUpdateChartConfig.cancel());
 
     // Sync searchObj.data.query to build page's dashboardPanelData when in custom query mode
     // This ensures edited queries are reflected in the panel schema immediately
@@ -4990,8 +5038,14 @@ export default defineComponent({
       value: string | number | boolean,
       action: string,
     ) => {
-      searchObj.data.stream.addToFilterMode = "append";
-      searchObj.data.stream.addToFilter = getFilterExpressionByFieldType(field, value, action);
+      addLogsCellFilter(
+        searchObj,
+        fnParsedSQL,
+        getFilterExpressionByFieldType,
+        field,
+        value,
+        action === "exclude" ? "exclude" : "include",
+      );
     };
 
     const onSharedPageGo = (page: number) => {
@@ -5192,6 +5246,7 @@ export default defineComponent({
       queryErrorDoor,
       onSelectStream,
       onPickStream,
+      onSearchField,
       drillDownStreamSelectRef,
       drillDownIdleRail,
       drillDownSidebarWidth,

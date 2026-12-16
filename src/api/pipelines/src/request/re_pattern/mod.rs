@@ -18,9 +18,10 @@ use axum::{
     extract::{Path, Query},
     response::Response,
 };
+use config::meta::audit::{ChangeAction, ObjectType};
 use db::authz::{remove_ownership, set_ownership};
 use infra::table::re_pattern::PatternEntry;
-use openobserve_api_common::extractors::Headers;
+use openobserve_api_common::{extractors::Headers, request::bulk_change};
 use openobserve_core::auth::UserEmail;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -173,7 +174,8 @@ pub async fn save(
     {
         Ok(entry) => {
             set_ownership(&org_id, "re_patterns", Authz::new(&entry.id)).await;
-            MetaHttpResponse::ok("Pattern created successfully")
+            config::meta::audit::AuditChange::created(ObjectType::RegexPattern, &entry.id)
+                .attach(MetaHttpResponse::ok("Pattern created successfully"))
         }
         Err(e) => MetaHttpResponse::bad_request(e),
     }
@@ -360,7 +362,7 @@ pub async fn delete_bulk(
     Json(req): Json<BulkDeleteRequest>,
 ) -> Response {
     use o2_enterprise::enterprise::re_patterns::get_pattern_manager;
-    use openobserve_core::auth::check_permissions;
+    use openobserve_core::{auth::try_check_permissions, authz::unavailable::require_permission};
 
     let user_id = user_email.user_id;
     let mgr = match get_pattern_manager().await {
@@ -377,7 +379,7 @@ pub async fn delete_bulk(
     let mut err = None;
 
     for id in &req.ids {
-        if !check_permissions(
+        let answer = try_check_permissions(
             id,
             &org_id,
             &user_id,
@@ -388,9 +390,9 @@ pub async fn delete_bulk(
             false,
             true,
         )
-        .await
-        {
-            return MetaHttpResponse::forbidden("Unauthorized Access");
+        .await;
+        if let Err(res) = require_permission(answer, "Unauthorized Access") {
+            return res;
         }
 
         match mgr.get_pattern_org(id) {
@@ -446,11 +448,14 @@ pub async fn delete_bulk(
         }
     }
 
-    MetaHttpResponse::json(BulkDeleteResponse {
-        successful,
-        unsuccessful,
-        err,
-    })
+    let deleted = successful.iter().map(|id| (ObjectType::RegexPattern, id));
+    bulk_change(&org_id, ChangeAction::Delete, deleted).attach(MetaHttpResponse::json(
+        BulkDeleteResponse {
+            successful,
+            unsuccessful,
+            err,
+        },
+    ))
 }
 
 /// update the pattern for given id

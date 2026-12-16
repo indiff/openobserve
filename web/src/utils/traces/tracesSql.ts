@@ -14,9 +14,16 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import { maskedSpanEnd, stripCommentLines, stripSqlComments } from "@/utils/query/sqlComments";
-import { maxParenDepth, SQL_PARSE_MAX_DEPTH } from "@/utils/query/sqlComplexity";
+import { lexicalParenDepth, maxParenDepth, SQL_PARSE_MAX_DEPTH } from "@/utils/query/sqlComplexity";
 import type { ParsedSQLResult } from "@/ts/interfaces";
 import { unwrapStatement } from "@/utils/query/sqlBrackets";
+import {
+  cellKeyValue,
+  collapseBlankRow,
+  isNullValue,
+  isNumericType,
+} from "@/utils/query/fieldValueKeys";
+import { mayHoldEmptyString } from "@/utils/logs/breakdownFilter";
 
 export type TracesSqlShape = "spans" | "traces" | "rows";
 
@@ -205,6 +212,8 @@ const NOT_ALIAS_WORDS = new Set([
 ]);
 
 const SET_OPERATORS = new Set(["union", "intersect", "except"]);
+
+const NUMBER_LITERAL = /^-?\d+(\.\d+)?$/;
 
 // Results, the count and the RED strip read the same run's text, so they share its parse.
 let lastParse: { text: string; parser: any; ast: ParsedSQLResult & Record<string, any> } | null =
@@ -532,18 +541,38 @@ export function fieldValuesSource(info: TracesSqlInfo): { from: string; where: s
   return { from, where };
 }
 
-/** The condition a sidebar tick writes for one field: = or IN for values, IS NULL for the null value. */
-export function fieldValuesCondition(ref: string, values: string[], exclude: boolean): string {
-  const listed = values.filter((v) => v !== "null").map((v) => `'${v.replaceAll("'", "''")}'`);
+/** The condition a sidebar tick writes for one field: = or IN for values, IS NULL (and '' unless the type rules out empty text) for the blank row, IS NULL alone for a null cell. */
+export function fieldValuesCondition(
+  ref: string,
+  values: string[],
+  exclude: boolean,
+  fieldType?: string,
+): string {
+  const numeric = isNumericType(fieldType);
+  const literal = (v: string) =>
+    numeric && NUMBER_LITERAL.test(v) ? v : `'${v.replaceAll("'", "''")}'`;
+  // A cell's key is its exact value; '' on a field that holds no empty text is a null cell.
+  const exact = collapseBlankRow(values)
+    .filter((v) => !isNullValue(v))
+    .map(cellKeyValue)
+    .map((v) => (v === "" && !mayHoldEmptyString(fieldType) ? null : v));
+  const listed = exact.filter((v): v is string => v !== null).map(literal);
   const list =
     listed.length === 1
       ? `${ref} ${exclude ? "!=" : "="} ${listed[0]}`
       : listed.length > 1
         ? `${ref} ${exclude ? "NOT IN" : "IN"} (${listed.join(",")})`
         : "";
-  const nulls = values.includes("null") ? `${ref} IS ${exclude ? "NOT " : ""}NULL` : "";
-  if (!list || !nulls) return list || nulls;
-  return `(${list} ${exclude ? "AND" : "OR"} ${nulls})`;
+  const blank = values.some(isNullValue)
+    ? [
+        `${ref} IS ${exclude ? "NOT " : ""}NULL`,
+        ...(mayHoldEmptyString(fieldType) ? [`${ref} ${exclude ? "!=" : "="} ''`] : []),
+      ]
+    : exact.includes(null)
+      ? [`${ref} IS ${exclude ? "NOT " : ""}NULL`]
+      : [];
+  const parts = [list, ...blank].filter(Boolean);
+  return parts.length > 1 ? `(${parts.join(exclude ? " AND " : " OR ")})` : (parts[0] ?? "");
 }
 
 /** True when `own` is a whole top-level AND part of the WHERE, with exactly that text. */
@@ -594,6 +623,25 @@ export function fieldHasOtherCondition(
   );
 }
 
+export function exactTraceId(filter: string, parser: unknown): string | null {
+  if (!filter || lexicalParenDepth(filter) > SQL_PARSE_MAX_DEPTH || hasMultipleStatements(filter))
+    return null;
+  const { where } = parseTracesSql(`SELECT * FROM "t" WHERE (${stripSqlComments(filter)})`, parser);
+  if (where?.type !== "binary_expr" || where.operator !== "=") return null;
+  const { left, right } = where;
+  if (
+    left?.type !== "column_ref" ||
+    left.table ||
+    left.array_index?.length ||
+    left.column?.expr?.value !== "trace_id"
+  )
+    return null;
+  if (right?.type !== "single_quote_string" || typeof right.value !== "string") return null;
+  const id = right.value.replaceAll("''", "'");
+  // The lookup API splits commas and trims IDs, so those literals would search for different keys.
+  return id && id === id.trim() && !id.includes(",") ? id : null;
+}
+
 /** A filter holding a subquery, found with the parser so a SELECT inside a string never counts. */
 export function filterHasSubquery(filter: string, parser: any): boolean {
   if (!filter.trim()) return false;
@@ -617,9 +665,11 @@ export function groupsByTraceIdOnly(sql: string): boolean {
 /** Names fields stored in the _all column by their json_get expression; strings and other names keep their text. */
 export function withAllFieldRefs(condition: string, refs: Map<string, string>): string {
   if (refs.size === 0) return condition;
-  const hits = tokenize(condition).filter((tok) => tok.kind === "word" && refs.has(tok.text));
+  const hits = tokenize(condition).filter(
+    (tok) => (tok.kind === "word" || tok.kind === "quoted") && refs.has(nameOf(tok) ?? ""),
+  );
   return hits.reduceRight(
-    (out, tok) => out.slice(0, tok.start) + refs.get(tok.text) + out.slice(tok.end),
+    (out, tok) => out.slice(0, tok.start) + refs.get(nameOf(tok) ?? "") + out.slice(tok.end),
     condition,
   );
 }

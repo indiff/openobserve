@@ -44,7 +44,8 @@ use o2_enterprise::enterprise::{
 use openobserve_api_common::extractors::Headers;
 use openobserve_core::{
     ai_chat::admission::{AdmitError, resolve_owner},
-    auth::{UserEmail, check_permissions},
+    auth::{UserEmail, try_check_permissions},
+    authz::unavailable::{AuthzUnavailable, SITE_PERMISSION_CHECK, unavailable_response},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -64,7 +65,7 @@ const SHARED_WRITERS: &[(&str, &str)] =
     &[("ai", "PUT"), ("ai_memory", "POST"), ("ai_memory", "PUT")];
 
 /// `content` needs `base_rev`; settings never change `rev`.
-#[derive(Debug, Default, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct MemoryUpdateRequest {
     pub content: Option<String>,
     pub base_rev: Option<i64>,
@@ -93,7 +94,7 @@ impl MemoryUpdateRequest {
 }
 
 /// An agent-write setting, or `inherit` to store none.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WritesSetting {
     Review,
@@ -103,12 +104,12 @@ pub enum WritesSetting {
     Inherit,
 }
 
-#[derive(Debug, Deserialize, ToSchema)]
+#[derive(Debug, Deserialize)]
 pub struct RevertRequest {
     pub rev: i64,
 }
 
-#[derive(Debug, Deserialize, ToSchema)]
+#[derive(Debug, Deserialize)]
 pub struct BulkDecisionRequest {
     pub ids: Vec<String>,
 }
@@ -140,7 +141,7 @@ pub struct MemoryResponse {
     pub can_propose: bool,
 }
 
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Serialize)]
 pub struct RevisionResponse {
     pub id: String,
     pub rev: Option<i64>,
@@ -181,12 +182,12 @@ impl From<Revision> for RevisionResponse {
     }
 }
 
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Serialize)]
 pub struct RevisionListResponse {
     pub revisions: Vec<RevisionResponse>,
 }
 
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Serialize)]
 pub struct PendingEdit {
     pub scope: MemoryScope,
     pub scope_key: String,
@@ -194,13 +195,13 @@ pub struct PendingEdit {
     pub revision: RevisionResponse,
 }
 
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Serialize)]
 pub struct PendingListResponse {
     pub pending: Vec<PendingEdit>,
 }
 
 /// An agent's edit from o2-ai; the caller must own the chat of the turn this body names.
-#[derive(Debug, Deserialize, ToSchema)]
+#[derive(Debug, Deserialize)]
 pub struct AgentEditsRequest {
     pub session_id: String,
     pub turn_id: String,
@@ -216,7 +217,7 @@ pub struct AgentEditsRequest {
 }
 
 /// What `agent_edits` answers with 200: `applied`, `pending` or `refused`, with the details.
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Serialize)]
 pub struct AgentEditsReply {
     pub status: String,
     pub rev: Option<i64>,
@@ -273,25 +274,25 @@ struct Grants {
 
 impl Grants {
     /// `allowed(resource, verb)` checks one org-wide grant.
-    async fn check<F, Fut>(readers: &[&'static str], allowed: F) -> Self
+    async fn check<F, Fut>(readers: &[&'static str], allowed: F) -> Result<Self, AuthzUnavailable>
     where
         F: Fn(&'static str, &'static str) -> Fut,
-        Fut: std::future::Future<Output = bool>,
+        Fut: std::future::Future<Output = Result<bool, AuthzUnavailable>>,
     {
-        Self {
-            can_read: any_allows(readers, |resource| allowed(resource, "LIST")).await,
+        Ok(Self {
+            can_read: any_allows(readers, |resource| allowed(resource, "LIST")).await?,
             can_save: {
                 let mut can_save = false;
                 for &(resource, verb) in SHARED_WRITERS {
-                    if allowed(resource, verb).await {
+                    if allowed(resource, verb).await? {
                         can_save = true;
                         break;
                     }
                 }
                 can_save
             },
-            is_memory_admin: allowed("ai_memory", "PUT").await,
-        }
+            is_memory_admin: allowed("ai_memory", "PUT").await?,
+        })
     }
 
     fn access(self) -> Access {
@@ -336,32 +337,16 @@ pub async fn get_org_memory(
     Path(org_id): Path<String>,
     Headers(user_email): Headers<UserEmail>,
 ) -> Response {
-    let grants = grants(&org_id, &user_email.user_id, ORG_READERS).await;
+    let grants = match grants(&org_id, &user_email.user_id, ORG_READERS).await {
+        Ok(grants) => grants,
+        Err(err) => return authz_down(err),
+    };
     if !grants.can_read {
         return org_read_refused();
     }
     read_memory(&MemoryKey::org(&org_id), grants.access()).await
 }
 
-#[utoipa::path(
-    put,
-    path = "/{org_id}/ai/memory/org",
-    context_path = "/api",
-    tag = "AI",
-    operation_id = "UpdateAiOrgMemory",
-    summary = "Replace the org's Autobot memory text or change its settings",
-    description = "Needs `ai` PUT, `ai_memory` POST or `ai_memory` PUT; a memory admin's edit applies, others' are held for one, and only a memory admin changes settings. `content` needs the `base_rev` it was edited against. Only available in enterprise deployments.",
-    params(("org_id" = String, Path, description = "Organization name")),
-    request_body(content = inline(MemoryUpdateRequest), content_type = "application/json"),
-    security(("Authorization" = [])),
-    responses(
-        (status = 200, description = "Applied: `{state, rev, op_id}`", content_type = "application/json"),
-        (status = 400, description = "Invalid request, or `{code: memory_too_large}`", content_type = "application/json"),
-        (status = 403, description = "No `ai` PUT or `ai_memory` POST or PUT, or settings from someone not a memory admin", content_type = "application/json"),
-        (status = 409, description = "`{code: rev_conflict, rev, content}`; `content` only for a caller who may read the memory", content_type = "application/json"),
-    ),
-    extensions(("x-o2-ratelimit" = json!({"module": "AI", "operation": "update"})), ("x-o2-mcp" = json!({"enabled": false})))
-)]
 pub async fn update_org_memory(
     Path(org_id): Path<String>,
     Headers(user_email): Headers<UserEmail>,
@@ -378,19 +363,6 @@ pub async fn update_org_memory(
     audited.record(resp).await
 }
 
-#[utoipa::path(
-    get,
-    path = "/{org_id}/ai/memory/org/revisions",
-    context_path = "/api",
-    tag = "AI",
-    operation_id = "ListAiOrgMemoryRevisions",
-    summary = "List the org memory's revisions",
-    description = "Newest first, without each revision's full text. Only available in enterprise deployments.",
-    params(("org_id" = String, Path, description = "Organization name")),
-    security(("Authorization" = [])),
-    responses((status = 200, description = "Revisions", content_type = "application/json", body = RevisionListResponse)),
-    extensions(("x-o2-ratelimit" = json!({"module": "AI", "operation": "list"})), ("x-o2-mcp" = json!({"enabled": false})))
-)]
 pub async fn list_org_memory_revisions(
     Path(org_id): Path<String>,
     Headers(user_email): Headers<UserEmail>,
@@ -398,31 +370,14 @@ pub async fn list_org_memory_revisions(
     if let Some(refused) = manage_refused(&org_id, &user_email.user_id).await {
         return refused;
     }
-    if !may_read(&org_id, &user_email.user_id, ORG_READERS).await {
-        return org_read_refused();
+    match may_read(&org_id, &user_email.user_id, ORG_READERS).await {
+        Ok(true) => {}
+        Ok(false) => return org_read_refused(),
+        Err(err) => return authz_down(err),
     }
     list_revisions(&MemoryKey::org(&org_id)).await
 }
 
-#[utoipa::path(
-    get,
-    path = "/{org_id}/ai/memory/org/revisions/{id}",
-    context_path = "/api",
-    tag = "AI",
-    operation_id = "GetAiOrgMemoryRevision",
-    summary = "Get one org memory revision",
-    description = "Only available in enterprise deployments.",
-    params(
-        ("org_id" = String, Path, description = "Organization name"),
-        ("id" = String, Path, description = "Revision id"),
-    ),
-    security(("Authorization" = [])),
-    responses(
-        (status = 200, description = "Revision", content_type = "application/json", body = RevisionResponse),
-        (status = 404, description = "No such revision of this memory", content_type = "application/json"),
-    ),
-    extensions(("x-o2-ratelimit" = json!({"module": "AI", "operation": "get"})), ("x-o2-mcp" = json!({"enabled": false})))
-)]
 pub async fn get_org_memory_revision(
     Path((org_id, id)): Path<(String, String)>,
     Headers(user_email): Headers<UserEmail>,
@@ -430,29 +385,14 @@ pub async fn get_org_memory_revision(
     if let Some(refused) = manage_refused(&org_id, &user_email.user_id).await {
         return refused;
     }
-    if !may_read(&org_id, &user_email.user_id, ORG_READERS).await {
-        return org_read_refused();
+    match may_read(&org_id, &user_email.user_id, ORG_READERS).await {
+        Ok(true) => {}
+        Ok(false) => return org_read_refused(),
+        Err(err) => return authz_down(err),
     }
     get_revision(&MemoryKey::org(&org_id), &id).await
 }
 
-#[utoipa::path(
-    post,
-    path = "/{org_id}/ai/memory/org/revert",
-    context_path = "/api",
-    tag = "AI",
-    operation_id = "RevertAiOrgMemory",
-    summary = "Revert the org memory to an earlier revision",
-    description = "Writes revision `rev`'s text as a new revision. Memory admins only. Only available in enterprise deployments.",
-    params(("org_id" = String, Path, description = "Organization name")),
-    request_body(content = inline(RevertRequest), content_type = "application/json"),
-    security(("Authorization" = [])),
-    responses(
-        (status = 200, description = "Applied", content_type = "application/json"),
-        (status = 404, description = "No applied revision `rev`", content_type = "application/json"),
-    ),
-    extensions(("x-o2-ratelimit" = json!({"module": "AI", "operation": "update"})), ("x-o2-mcp" = json!({"enabled": false})))
-)]
 pub async fn revert_org_memory(
     Path(org_id): Path<String>,
     Headers(user_email): Headers<UserEmail>,
@@ -467,26 +407,6 @@ pub async fn revert_org_memory(
     }
 }
 
-#[utoipa::path(
-    post,
-    path = "/{org_id}/ai/memory/org/revisions/{id}/accept",
-    context_path = "/api",
-    tag = "AI",
-    operation_id = "AcceptAiOrgMemoryRevision",
-    summary = "Accept a pending org memory edit",
-    description = "Re-applies the edit to the latest text. Memory admins only. Only available in enterprise deployments.",
-    params(
-        ("org_id" = String, Path, description = "Organization name"),
-        ("id" = String, Path, description = "Revision id"),
-    ),
-    security(("Authorization" = [])),
-    responses(
-        (status = 200, description = "Applied", content_type = "application/json"),
-        (status = 404, description = "No pending revision with this id in this memory", content_type = "application/json"),
-        (status = 409, description = "`{code: edit_conflict}`", content_type = "application/json"),
-    ),
-    extensions(("x-o2-ratelimit" = json!({"module": "AI", "operation": "update"})), ("x-o2-mcp" = json!({"enabled": false})))
-)]
 pub async fn accept_org_memory_revision(
     Path((org_id, id)): Path<(String, String)>,
     Headers(user_email): Headers<UserEmail>,
@@ -494,29 +414,13 @@ pub async fn accept_org_memory_revision(
     if let Some(refused) = manage_refused(&org_id, &user_email.user_id).await {
         return refused;
     }
-    let admin = is_memory_admin(&org_id, &user_email.user_id).await;
+    let admin = match is_memory_admin(&org_id, &user_email.user_id).await {
+        Ok(admin) => admin,
+        Err(err) => return authz_down(err),
+    };
     decide(&MemoryKey::org(&org_id), &id, Decision::Accept, admin).await
 }
 
-#[utoipa::path(
-    post,
-    path = "/{org_id}/ai/memory/org/revisions/{id}/discard",
-    context_path = "/api",
-    tag = "AI",
-    operation_id = "DiscardAiOrgMemoryRevision",
-    summary = "Discard a pending org memory edit",
-    description = "Memory admins only. Only available in enterprise deployments.",
-    params(
-        ("org_id" = String, Path, description = "Organization name"),
-        ("id" = String, Path, description = "Revision id"),
-    ),
-    security(("Authorization" = [])),
-    responses(
-        (status = 200, description = "Discarded", content_type = "application/json"),
-        (status = 404, description = "No pending revision with this id in this memory", content_type = "application/json"),
-    ),
-    extensions(("x-o2-ratelimit" = json!({"module": "AI", "operation": "update"})), ("x-o2-mcp" = json!({"enabled": false})))
-)]
 pub async fn discard_org_memory_revision(
     Path((org_id, id)): Path<(String, String)>,
     Headers(user_email): Headers<UserEmail>,
@@ -524,33 +428,19 @@ pub async fn discard_org_memory_revision(
     if let Some(refused) = manage_refused(&org_id, &user_email.user_id).await {
         return refused;
     }
-    let admin = is_memory_admin(&org_id, &user_email.user_id).await;
+    let admin = match is_memory_admin(&org_id, &user_email.user_id).await {
+        Ok(admin) => admin,
+        Err(err) => return authz_down(err),
+    };
     decide(&MemoryKey::org(&org_id), &id, Decision::Discard, admin).await
 }
 
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Serialize)]
 pub struct MemoryResyncResponse {
     /// Messages sent; 0 while Autobot memory is not replicated.
     pub published: usize,
 }
 
-#[utoipa::path(
-    post,
-    path = "/{org_id}/ai/memory/_resync",
-    context_path = "/api",
-    tag = "AI",
-    operation_id = "ResyncAiMemory",
-    summary = "Re-send the org's Autobot memory to the other regions",
-    description = "Autobot memory is not replicated yet: each region keeps its own, so this sends nothing and \
-                   `published` is 0. Needs the memory admin permission. \
-                   Only available in enterprise deployments.",
-    params(("org_id" = String, Path, description = "Organization name")),
-    security(("Authorization" = [])),
-    responses(
-        (status = 200, description = "Messages sent", content_type = "application/json", body = MemoryResyncResponse),
-    ),
-    extensions(("x-o2-ratelimit" = json!({"module": "AI", "operation": "update"})), ("x-o2-mcp" = json!({"enabled": false})))
-)]
 pub async fn resync_memory(
     Path(org_id): Path<String>,
     Headers(user_email): Headers<UserEmail>,
@@ -565,19 +455,6 @@ pub async fn resync_memory(
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/{org_id}/ai/memory/pending",
-    context_path = "/api",
-    tag = "AI",
-    operation_id = "ListAiMemoryPendingEdits",
-    summary = "List pending memory edits",
-    description = "Every edit waiting for a memory admin, across org and toolset memories, oldest first. Only available in enterprise deployments.",
-    params(("org_id" = String, Path, description = "Organization name")),
-    security(("Authorization" = [])),
-    responses((status = 200, description = "Pending edits", content_type = "application/json", body = PendingListResponse)),
-    extensions(("x-o2-ratelimit" = json!({"module": "AI", "operation": "list"})), ("x-o2-mcp" = json!({"enabled": false})))
-)]
 pub async fn list_pending_memory_edits(
     Path(org_id): Path<String>,
     Headers(user_email): Headers<UserEmail>,
@@ -588,20 +465,6 @@ pub async fn list_pending_memory_edits(
     pending_edits(&org_id).await
 }
 
-#[utoipa::path(
-    post,
-    path = "/{org_id}/ai/memory/pending/accept",
-    context_path = "/api",
-    tag = "AI",
-    operation_id = "AcceptAiMemoryPendingEdits",
-    summary = "Accept pending memory edits",
-    description = "Accepts each id in turn; the result lists one outcome per id. Memory admins only. Only available in enterprise deployments.",
-    params(("org_id" = String, Path, description = "Organization name")),
-    request_body(content = inline(BulkDecisionRequest), content_type = "application/json"),
-    security(("Authorization" = [])),
-    responses((status = 200, description = "`{results: [{id, status, ...}]}`", content_type = "application/json")),
-    extensions(("x-o2-ratelimit" = json!({"module": "AI", "operation": "update"})), ("x-o2-mcp" = json!({"enabled": false})))
-)]
 pub async fn accept_pending_memory_edits(
     Path(org_id): Path<String>,
     Headers(user_email): Headers<UserEmail>,
@@ -610,24 +473,13 @@ pub async fn accept_pending_memory_edits(
     if let Some(refused) = manage_refused(&org_id, &user_email.user_id).await {
         return refused;
     }
-    let admin = is_memory_admin(&org_id, &user_email.user_id).await;
+    let admin = match is_memory_admin(&org_id, &user_email.user_id).await {
+        Ok(admin) => admin,
+        Err(err) => return authz_down(err),
+    };
     decide_many(&org_id, body.ids, Decision::Accept, admin).await
 }
 
-#[utoipa::path(
-    post,
-    path = "/{org_id}/ai/memory/pending/discard",
-    context_path = "/api",
-    tag = "AI",
-    operation_id = "DiscardAiMemoryPendingEdits",
-    summary = "Discard pending memory edits",
-    description = "Discards each id; the result lists one outcome per id. Memory admins only. Only available in enterprise deployments.",
-    params(("org_id" = String, Path, description = "Organization name")),
-    request_body(content = inline(BulkDecisionRequest), content_type = "application/json"),
-    security(("Authorization" = [])),
-    responses((status = 200, description = "`{results: [{id, status, ...}]}`", content_type = "application/json")),
-    extensions(("x-o2-ratelimit" = json!({"module": "AI", "operation": "update"})), ("x-o2-mcp" = json!({"enabled": false})))
-)]
 pub async fn discard_pending_memory_edits(
     Path(org_id): Path<String>,
     Headers(user_email): Headers<UserEmail>,
@@ -636,7 +488,10 @@ pub async fn discard_pending_memory_edits(
     if let Some(refused) = manage_refused(&org_id, &user_email.user_id).await {
         return refused;
     }
-    let admin = is_memory_admin(&org_id, &user_email.user_id).await;
+    let admin = match is_memory_admin(&org_id, &user_email.user_id).await {
+        Ok(admin) => admin,
+        Err(err) => return authz_down(err),
+    };
     decide_many(&org_id, body.ids, Decision::Discard, admin).await
 }
 
@@ -677,32 +532,13 @@ pub async fn get_toolset_memory(
         Ok(key) => key,
         Err(resp) => return resp,
     };
-    let access = grants(&org_id, &user_email.user_id, TOOLSET_READERS).await;
+    let access = match grants(&org_id, &user_email.user_id, TOOLSET_READERS).await {
+        Ok(access) => access,
+        Err(err) => return authz_down(err),
+    };
     read_memory(&key, access.access()).await
 }
 
-#[utoipa::path(
-    put,
-    path = "/{org_id}/ai/toolsets/{id}/memory",
-    context_path = "/api",
-    tag = "AI",
-    operation_id = "UpdateAiToolsetMemory",
-    summary = "Replace an MCP toolset's Autobot memory text or change its settings",
-    description = "Needs `ai` PUT, `ai_memory` POST or `ai_memory` PUT; a memory admin's edit applies, others' are held for one, and only a memory admin changes settings. `content` needs the `base_rev` it was edited against. Only available in enterprise deployments.",
-    params(
-        ("org_id" = String, Path, description = "Organization name"),
-        ("id" = String, Path, description = "Toolset id (KSUID)"),
-    ),
-    request_body(content = inline(MemoryUpdateRequest), content_type = "application/json"),
-    security(("Authorization" = [])),
-    responses(
-        (status = 200, description = "Applied", content_type = "application/json"),
-        (status = 400, description = "Invalid request, or `{code: memory_too_large}`", content_type = "application/json"),
-        (status = 403, description = "No `ai` PUT or `ai_memory` POST or PUT, or settings from someone not a memory admin", content_type = "application/json"),
-        (status = 409, description = "`{code: rev_conflict, rev, content}`; `content` only for a caller who may read the memory", content_type = "application/json"),
-    ),
-    extensions(("x-o2-ratelimit" = json!({"module": "AI", "operation": "update"})), ("x-o2-mcp" = json!({"enabled": false})))
-)]
 pub async fn update_toolset_memory(
     Path((org_id, id)): Path<(String, String)>,
     Headers(user_email): Headers<UserEmail>,
@@ -725,22 +561,6 @@ pub async fn update_toolset_memory(
     audited.record(resp).await
 }
 
-#[utoipa::path(
-    get,
-    path = "/{org_id}/ai/toolsets/{id}/memory/revisions",
-    context_path = "/api",
-    tag = "AI",
-    operation_id = "ListAiToolsetMemoryRevisions",
-    summary = "List an MCP toolset memory's revisions",
-    description = "Newest first, without each revision's full text. Only available in enterprise deployments.",
-    params(
-        ("org_id" = String, Path, description = "Organization name"),
-        ("id" = String, Path, description = "Toolset id (KSUID)"),
-    ),
-    security(("Authorization" = [])),
-    responses((status = 200, description = "Revisions", content_type = "application/json", body = RevisionListResponse)),
-    extensions(("x-o2-ratelimit" = json!({"module": "AI", "operation": "list"})), ("x-o2-mcp" = json!({"enabled": false})))
-)]
 pub async fn list_toolset_memory_revisions(
     Path((org_id, id)): Path<(String, String)>,
     Headers(user_email): Headers<UserEmail>,
@@ -754,26 +574,6 @@ pub async fn list_toolset_memory_revisions(
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/{org_id}/ai/toolsets/{id}/memory/revisions/{rev_id}",
-    context_path = "/api",
-    tag = "AI",
-    operation_id = "GetAiToolsetMemoryRevision",
-    summary = "Get one MCP toolset memory revision",
-    description = "Only available in enterprise deployments.",
-    params(
-        ("org_id" = String, Path, description = "Organization name"),
-        ("id" = String, Path, description = "Toolset id (KSUID)"),
-        ("rev_id" = String, Path, description = "Revision id"),
-    ),
-    security(("Authorization" = [])),
-    responses(
-        (status = 200, description = "Revision", content_type = "application/json", body = RevisionResponse),
-        (status = 404, description = "No such revision of this memory", content_type = "application/json"),
-    ),
-    extensions(("x-o2-ratelimit" = json!({"module": "AI", "operation": "get"})), ("x-o2-mcp" = json!({"enabled": false})))
-)]
 pub async fn get_toolset_memory_revision(
     Path((org_id, id, rev_id)): Path<(String, String, String)>,
     Headers(user_email): Headers<UserEmail>,
@@ -787,26 +587,6 @@ pub async fn get_toolset_memory_revision(
     }
 }
 
-#[utoipa::path(
-    post,
-    path = "/{org_id}/ai/toolsets/{id}/memory/revert",
-    context_path = "/api",
-    tag = "AI",
-    operation_id = "RevertAiToolsetMemory",
-    summary = "Revert an MCP toolset memory to an earlier revision",
-    description = "Writes revision `rev`'s text as a new revision. Memory admins only. Only available in enterprise deployments.",
-    params(
-        ("org_id" = String, Path, description = "Organization name"),
-        ("id" = String, Path, description = "Toolset id (KSUID)"),
-    ),
-    request_body(content = inline(RevertRequest), content_type = "application/json"),
-    security(("Authorization" = [])),
-    responses(
-        (status = 200, description = "Applied", content_type = "application/json"),
-        (status = 404, description = "No applied revision `rev`", content_type = "application/json"),
-    ),
-    extensions(("x-o2-ratelimit" = json!({"module": "AI", "operation": "update"})), ("x-o2-mcp" = json!({"enabled": false})))
-)]
 pub async fn revert_toolset_memory(
     Path((org_id, id)): Path<(String, String)>,
     Headers(user_email): Headers<UserEmail>,
@@ -825,27 +605,6 @@ pub async fn revert_toolset_memory(
     }
 }
 
-#[utoipa::path(
-    post,
-    path = "/{org_id}/ai/toolsets/{id}/memory/revisions/{rev_id}/accept",
-    context_path = "/api",
-    tag = "AI",
-    operation_id = "AcceptAiToolsetMemoryRevision",
-    summary = "Accept a pending MCP toolset memory edit",
-    description = "Re-applies the edit to the latest text. Memory admins only. Only available in enterprise deployments.",
-    params(
-        ("org_id" = String, Path, description = "Organization name"),
-        ("id" = String, Path, description = "Toolset id (KSUID)"),
-        ("rev_id" = String, Path, description = "Revision id"),
-    ),
-    security(("Authorization" = [])),
-    responses(
-        (status = 200, description = "Applied", content_type = "application/json"),
-        (status = 404, description = "No pending revision with this id in this memory", content_type = "application/json"),
-        (status = 409, description = "`{code: edit_conflict}`", content_type = "application/json"),
-    ),
-    extensions(("x-o2-ratelimit" = json!({"module": "AI", "operation": "update"})), ("x-o2-mcp" = json!({"enabled": false})))
-)]
 pub async fn accept_toolset_memory_revision(
     Path((org_id, id, rev_id)): Path<(String, String, String)>,
     Headers(user_email): Headers<UserEmail>,
@@ -857,30 +616,13 @@ pub async fn accept_toolset_memory_revision(
         Ok(key) => key,
         Err(resp) => return resp,
     };
-    let admin = is_memory_admin(&org_id, &user_email.user_id).await;
+    let admin = match is_memory_admin(&org_id, &user_email.user_id).await {
+        Ok(admin) => admin,
+        Err(err) => return authz_down(err),
+    };
     decide(&key, &rev_id, Decision::Accept, admin).await
 }
 
-#[utoipa::path(
-    post,
-    path = "/{org_id}/ai/toolsets/{id}/memory/revisions/{rev_id}/discard",
-    context_path = "/api",
-    tag = "AI",
-    operation_id = "DiscardAiToolsetMemoryRevision",
-    summary = "Discard a pending MCP toolset memory edit",
-    description = "Memory admins only. Only available in enterprise deployments.",
-    params(
-        ("org_id" = String, Path, description = "Organization name"),
-        ("id" = String, Path, description = "Toolset id (KSUID)"),
-        ("rev_id" = String, Path, description = "Revision id"),
-    ),
-    security(("Authorization" = [])),
-    responses(
-        (status = 200, description = "Discarded", content_type = "application/json"),
-        (status = 404, description = "No pending revision with this id in this memory", content_type = "application/json"),
-    ),
-    extensions(("x-o2-ratelimit" = json!({"module": "AI", "operation": "update"})), ("x-o2-mcp" = json!({"enabled": false})))
-)]
 pub async fn discard_toolset_memory_revision(
     Path((org_id, id, rev_id)): Path<(String, String, String)>,
     Headers(user_email): Headers<UserEmail>,
@@ -892,7 +634,10 @@ pub async fn discard_toolset_memory_revision(
         Ok(key) => key,
         Err(resp) => return resp,
     };
-    let admin = is_memory_admin(&org_id, &user_email.user_id).await;
+    let admin = match is_memory_admin(&org_id, &user_email.user_id).await {
+        Ok(admin) => admin,
+        Err(err) => return authz_down(err),
+    };
     decide(&key, &rev_id, Decision::Discard, admin).await
 }
 
@@ -926,31 +671,17 @@ pub async fn get_my_memory(
         Ok(key) => key,
         Err(resp) => return resp,
     };
+    let can_edit = match holds(&org_id, &user_email.user_id, "ai", "PUT").await {
+        Ok(can_edit) => can_edit,
+        Err(err) => return authz_down(err),
+    };
     let access = Access {
         can_apply: true,
-        can_edit: holds(&org_id, &user_email.user_id, "ai", "PUT").await,
+        can_edit,
     };
     read_memory(&key, access).await
 }
 
-#[utoipa::path(
-    put,
-    path = "/{org_id}/ai/memory/me",
-    context_path = "/api",
-    tag = "AI",
-    operation_id = "UpdateAiMyMemory",
-    summary = "Replace the caller's own Autobot memory text or switch agent writes",
-    description = "`content` needs `base_rev`; `agent_memory_writes` is `on` or `off`. Only available in enterprise deployments.",
-    params(("org_id" = String, Path, description = "Organization name")),
-    request_body(content = inline(MemoryUpdateRequest), content_type = "application/json"),
-    security(("Authorization" = [])),
-    responses(
-        (status = 200, description = "Applied", content_type = "application/json"),
-        (status = 400, description = "Invalid request, or `{code: memory_too_large}`", content_type = "application/json"),
-        (status = 409, description = "`{code: rev_conflict, rev, content}`; `content` only for a caller who may read the memory", content_type = "application/json"),
-    ),
-    extensions(("x-o2-ratelimit" = json!({"module": "AI", "operation": "update"})), ("x-o2-mcp" = json!({"enabled": false})))
-)]
 pub async fn update_my_memory(
     Path(org_id): Path<String>,
     Headers(user_email): Headers<UserEmail>,
@@ -972,19 +703,6 @@ pub async fn update_my_memory(
     audited.record(resp).await
 }
 
-#[utoipa::path(
-    delete,
-    path = "/{org_id}/ai/memory/me",
-    context_path = "/api",
-    tag = "AI",
-    operation_id = "DeleteAiMyMemory",
-    summary = "Clear the caller's own Autobot memory",
-    description = "Deletes the text, its settings and its history. Only available in enterprise deployments.",
-    params(("org_id" = String, Path, description = "Organization name")),
-    security(("Authorization" = [])),
-    responses((status = 200, description = "Deleted", content_type = "application/json", body = MetaHttpResponse)),
-    extensions(("x-o2-ratelimit" = json!({"module": "AI", "operation": "delete"})), ("x-o2-mcp" = json!({"enabled": false})))
-)]
 pub async fn delete_my_memory(
     Path(org_id): Path<String>,
     Headers(user_email): Headers<UserEmail>,
@@ -999,19 +717,6 @@ pub async fn delete_my_memory(
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/{org_id}/ai/memory/me/revisions",
-    context_path = "/api",
-    tag = "AI",
-    operation_id = "ListAiMyMemoryRevisions",
-    summary = "List the caller's own memory revisions",
-    description = "Newest first, without each revision's full text. Only available in enterprise deployments.",
-    params(("org_id" = String, Path, description = "Organization name")),
-    security(("Authorization" = [])),
-    responses((status = 200, description = "Revisions", content_type = "application/json", body = RevisionListResponse)),
-    extensions(("x-o2-ratelimit" = json!({"module": "AI", "operation": "list"})), ("x-o2-mcp" = json!({"enabled": false})))
-)]
 pub async fn list_my_memory_revisions(
     Path(org_id): Path<String>,
     Headers(user_email): Headers<UserEmail>,
@@ -1022,25 +727,6 @@ pub async fn list_my_memory_revisions(
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/{org_id}/ai/memory/me/revisions/{id}",
-    context_path = "/api",
-    tag = "AI",
-    operation_id = "GetAiMyMemoryRevision",
-    summary = "Get one of the caller's own memory revisions",
-    description = "Only available in enterprise deployments.",
-    params(
-        ("org_id" = String, Path, description = "Organization name"),
-        ("id" = String, Path, description = "Revision id"),
-    ),
-    security(("Authorization" = [])),
-    responses(
-        (status = 200, description = "Revision", content_type = "application/json", body = RevisionResponse),
-        (status = 404, description = "No such revision of this memory", content_type = "application/json"),
-    ),
-    extensions(("x-o2-ratelimit" = json!({"module": "AI", "operation": "get"})), ("x-o2-mcp" = json!({"enabled": false})))
-)]
 pub async fn get_my_memory_revision(
     Path((org_id, id)): Path<(String, String)>,
     Headers(user_email): Headers<UserEmail>,
@@ -1051,23 +737,6 @@ pub async fn get_my_memory_revision(
     }
 }
 
-#[utoipa::path(
-    post,
-    path = "/{org_id}/ai/memory/me/revert",
-    context_path = "/api",
-    tag = "AI",
-    operation_id = "RevertAiMyMemory",
-    summary = "Revert the caller's own memory to an earlier revision",
-    description = "Writes revision `rev`'s text as a new revision. Only available in enterprise deployments.",
-    params(("org_id" = String, Path, description = "Organization name")),
-    request_body(content = inline(RevertRequest), content_type = "application/json"),
-    security(("Authorization" = [])),
-    responses(
-        (status = 200, description = "Applied", content_type = "application/json"),
-        (status = 404, description = "No applied revision `rev`", content_type = "application/json"),
-    ),
-    extensions(("x-o2-ratelimit" = json!({"module": "AI", "operation": "update"})), ("x-o2-mcp" = json!({"enabled": false})))
-)]
 pub async fn revert_my_memory(
     Path(org_id): Path<String>,
     Headers(user_email): Headers<UserEmail>,
@@ -1092,28 +761,6 @@ pub async fn revert_my_memory(
 /// edit may wait for a memory admin whatever the user's own rights are. It is called with the
 /// turn's own credential (the one the agent's MCP calls use) plus the internal secret, so only
 /// o2-ai can call it, and only for a running turn of a chat that credential's user owns.
-#[utoipa::path(
-    post,
-    path = "/v2/{org_id}/ai/memory/agent_edits",
-    context_path = "/api",
-    tag = "AI",
-    operation_id = "AgentEditAiMemory",
-    summary = "Send a running turn's memory edits",
-    description = "Internal: o2-ai posts the edits the agent made with `update_memory`, as the user the turn runs for. Needs `x-o2-internal-secret`. Only available in enterprise deployments.",
-    security(("Authorization" = [])),
-    params(("org_id" = String, Path, description = "Organization name")),
-    request_body(content = AgentEditsRequest, description = "The edits, the revision they were made against and their evidence", content_type = "application/json"),
-    responses(
-        (status = 200, description = "Applied, pending a memory admin's approval, or refused with a reason", content_type = "application/json", body = AgentEditsReply),
-        (status = 400, description = "The body is not an edit request", content_type = "application/json", body = Object),
-        (status = 403, description = "No internal secret, the turn is no longer running, or its chat belongs to another user", content_type = "application/json", body = Object),
-        (status = 500, description = "Internal error", content_type = "application/json", body = Object),
-    ),
-    extensions(
-        ("x-o2-ratelimit" = json!({"module": "AI", "operation": "update"})),
-        ("x-o2-mcp" = json!({"enabled": false}))
-    )
-)]
 pub async fn agent_edits(
     Path(org_id): Path<String>,
     Headers(user_email): Headers<UserEmail>,
@@ -1221,25 +868,42 @@ fn write_failed() -> (StatusCode, Value) {
 }
 
 /// Holding `ai_memory` PUT is what makes someone a memory admin.
-async fn is_memory_admin(org_id: &str, user_email: &str) -> bool {
+async fn is_memory_admin(org_id: &str, user_email: &str) -> Result<bool, AuthzUnavailable> {
     holds(org_id, user_email, "ai_memory", "PUT").await
 }
 
-async fn holds(org_id: &str, user_email: &str, resource: &str, verb: &str) -> bool {
-    check_permissions(
+async fn holds(
+    org_id: &str,
+    user_email: &str,
+    resource: &str,
+    verb: &str,
+) -> Result<bool, AuthzUnavailable> {
+    try_check_permissions(
         org_id, org_id, user_email, resource, verb, None, true, false, false,
     )
     .await
 }
 
-async fn grants(org_id: &str, user_email: &str, readers: &[&'static str]) -> Grants {
+fn authz_down(err: AuthzUnavailable) -> Response {
+    unavailable_response(SITE_PERMISSION_CHECK, err)
+}
+
+async fn grants(
+    org_id: &str,
+    user_email: &str,
+    readers: &[&'static str],
+) -> Result<Grants, AuthzUnavailable> {
     Grants::check(readers, |resource, verb| {
         holds(org_id, user_email, resource, verb)
     })
     .await
 }
 
-async fn may_read(org_id: &str, user_email: &str, readers: &[&str]) -> bool {
+async fn may_read(
+    org_id: &str,
+    user_email: &str,
+    readers: &[&str],
+) -> Result<bool, AuthzUnavailable> {
     any_allows(readers, |resource| {
         holds(org_id, user_email, resource, "LIST")
     })
@@ -1281,17 +945,17 @@ fn save_refused() -> Response {
     MetaHttpResponse::forbidden("editing this memory needs the ai or ai_memory permission")
 }
 
-async fn any_allows<'a, F, Fut>(resources: &[&'a str], allowed: F) -> bool
+async fn any_allows<'a, F, Fut>(resources: &[&'a str], allowed: F) -> Result<bool, AuthzUnavailable>
 where
     F: Fn(&'a str) -> Fut,
-    Fut: std::future::Future<Output = bool>,
+    Fut: std::future::Future<Output = Result<bool, AuthzUnavailable>>,
 {
     for resource in resources {
-        if allowed(resource).await {
-            return true;
+        if allowed(resource).await? {
+            return Ok(true);
         }
     }
-    false
+    Ok(false)
 }
 
 /// `readers`: the scope's readers, as [`ORG_READERS`] or [`TOOLSET_READERS`].
@@ -1301,7 +965,9 @@ async fn caller(
     readers: &[&'static str],
 ) -> Result<Caller, Response> {
     let user_id = resolve_owner(user_email).await.map_err(owner_error)?;
-    let grants = grants(org_id, user_email, readers).await;
+    let grants = grants(org_id, user_email, readers)
+        .await
+        .map_err(authz_down)?;
     Ok(Caller {
         author: Author::User(user_id),
         is_memory_admin: grants.is_memory_admin,
@@ -1764,6 +1430,7 @@ fn agent_edits_audit_message(
         delegated: None,
         fleet_id: None,
         target: None,
+        v2: Default::default(),
     }
 }
 
@@ -1845,6 +1512,7 @@ impl PersonWrite {
             delegated: None,
             fleet_id: None,
             target: None,
+            v2: Default::default(),
         }
     }
 }
@@ -2030,11 +1698,29 @@ pub(crate) mod tests {
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     }
 
+    #[tokio::test]
+    async fn an_outage_on_one_grant_fails_the_check_instead_of_denying() {
+        let outage = AuthzUnavailable {
+            reason: openobserve_core::authz::unavailable::UnavailableReason::Timeout,
+        };
+        let got = Grants::check(ORG_READERS, |resource, _| async move {
+            if resource == "ai" {
+                Err(outage)
+            } else {
+                Ok(true)
+            }
+        })
+        .await;
+        assert_eq!(got, Err(outage));
+        assert_eq!(authz_down(outage).status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
     /// A fake org-wide grant check for a caller holding exactly `held`.
     fn granted(
         held: &'static [(&'static str, &'static str)],
-    ) -> impl Fn(&'static str, &'static str) -> std::future::Ready<bool> {
-        move |resource, verb| std::future::ready(held.contains(&(resource, verb)))
+    ) -> impl Fn(&'static str, &'static str) -> std::future::Ready<Result<bool, AuthzUnavailable>>
+    {
+        move |resource, verb| std::future::ready(Ok(held.contains(&(resource, verb))))
     }
 
     #[tokio::test]
@@ -2082,9 +1768,11 @@ pub(crate) mod tests {
             ),
         ];
         for (role, held, read_org, save, read_toolset, flags) in cases {
-            let org = Grants::check(ORG_READERS, granted(held)).await;
-            let toolset = Grants::check(TOOLSET_READERS, granted(held)).await;
-            let history = any_allows(ORG_READERS, |r| granted(held)(r, "LIST")).await;
+            let org = Grants::check(ORG_READERS, granted(held)).await.unwrap();
+            let toolset = Grants::check(TOOLSET_READERS, granted(held)).await.unwrap();
+            let history = any_allows(ORG_READERS, |r| granted(held)(r, "LIST"))
+                .await
+                .unwrap();
             assert_eq!((org.can_read, history), (read_org, read_org), "{role}");
             assert_eq!((org.can_save, toolset.can_save), (save, save), "{role}");
             assert_eq!(toolset.can_read, read_toolset, "{role}");

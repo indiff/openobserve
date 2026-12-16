@@ -18,7 +18,7 @@ use std::sync::{Arc, LazyLock as Lazy};
 
 use arrow_schema::{DataType, Field};
 use config::{
-    TIMESTAMP_COL_NAME,
+    ALL_VALUES_COL_NAME, TIMESTAMP_COL_NAME,
     datafusion::request::Request,
     get_config,
     meta::{
@@ -44,7 +44,10 @@ use sqlparser::{
 };
 
 use crate::sql::{
-    schema::{generate_schema_fields, generate_select_star_schema, has_original_column},
+    schema::{
+        generate_schema_fields, generate_select_star_schema, has_original_column,
+        without_all_values,
+    },
     visitor::{
         column::ColumnVisitor,
         histogram_interval::{HistogramIntervalVisitor, validate_and_adjust_histogram_interval},
@@ -66,16 +69,14 @@ pub struct Sql {
     pub org_id: String,
     pub stream_type: StreamType,
     pub stream_names: Vec<TableReference>,
-    pub has_match_all: bool, // match_all, only for single stream
     pub equal_items: HashMap<TableReference, Vec<(String, String)>>, /* table_name ->
-                              * [(field_name, value)] */
+                                                                      * [(field_name, value)] */
     pub columns: HashMap<TableReference, HashSet<String>>, // table_name -> [field_name]
     pub aliases: Vec<(String, String)>,                    // field_name, alias
     pub schemas: HashMap<TableReference, Arc<SchemaCache>>,
     pub limit: i64,
     pub offset: i64,
     pub time_range: (i64, i64),
-    pub group_by: Vec<String>,
     /// One entry per ORDER BY key, named by the column, alias or ordinal target it sorts on,
     /// else by its expression text. Empty only when the query has no ORDER BY.
     pub order_by: Vec<(String, OrderBy)>,
@@ -159,6 +160,7 @@ impl Sql {
                     stream_name,
                 )));
             }
+            let schema = without_all_values(schema);
             total_schemas.insert(stream.clone(), Arc::new(SchemaCache::new(schema)));
         }
 
@@ -189,6 +191,11 @@ impl Sql {
         // 5. get column name, alias, group by, order by
         let mut column_visitor = ColumnVisitor::new(&total_schemas);
         let _ = statement.visit(&mut column_visitor);
+        if column_visitor.references_all_values {
+            return Err(Error::ErrorCode(ErrorCodes::SearchSQLNotValid(format!(
+                "{ALL_VALUES_COL_NAME} can only be searched with match_all()"
+            ))));
+        }
 
         let columns = column_visitor.columns.clone();
         let aliases = column_visitor
@@ -298,7 +305,6 @@ impl Sql {
             org_id: org_id.to_string(),
             stream_type,
             stream_names,
-            has_match_all: match_visitor.has_match_all,
             equal_items: partition_column_visitor.equal_items,
             columns,
             aliases,
@@ -306,7 +312,6 @@ impl Sql {
             limit,
             offset,
             time_range: (query.start_time, query.end_time),
-            group_by,
             order_by,
             histogram_interval,
             timezone: query.timezone.clone(),
@@ -338,18 +343,16 @@ impl std::fmt::Display for Sql {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "sql: {}, time_range: {:?}, stream: {}/{}/{:?}, has_match_all: {}, equal_items: {:?}, aliases: {:?}, limit: {}, offset: {}, group_by: {:?}, order_by: {:?}, histogram_interval: {:?}, sorted_by_time: {}, is_complex: {}",
+            "sql: {}, time_range: {:?}, stream: {}/{}/{:?}, equal_items: {:?}, aliases: {:?}, limit: {}, offset: {}, order_by: {:?}, histogram_interval: {:?}, sorted_by_time: {}, is_complex: {}",
             self.sql,
             self.time_range,
             self.org_id,
             self.stream_type,
             self.stream_names,
-            self.has_match_all,
             self.equal_items,
             self.aliases,
             self.limit,
             self.offset,
-            self.group_by,
             self.order_by,
             self.histogram_interval,
             self.sorted_by_time,

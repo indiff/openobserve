@@ -27,8 +27,6 @@ pub use openobserve_core::anomaly_detection::{
     CreateAnomalyConfigRequest, UpdateAnomalyConfigRequest,
 };
 #[cfg(feature = "enterprise")]
-use openobserve_core::auth::check_folder_write_permissions;
-#[cfg(feature = "enterprise")]
 use openobserve_core::background_access::{
     anomaly_sources, anomaly_update_sources, guard_loaded, guard_write, rbac_enforced,
     runnable_anomaly_sources,
@@ -623,17 +621,33 @@ pub async fn create_config(
     // The route gate resolves `?folder=`; this body folder is what actually gets written.
     #[cfg(feature = "enterprise")]
     if let Some(folder) = req.folder_id.as_deref().filter(|f| !f.is_empty())
-        && !check_folder_write_permissions(&org_id, &user_email.user_id, "alert_folders", folder)
-            .await
+        && let Err(res) = openobserve_core::authz::unavailable::require_permission(
+            openobserve_core::auth::try_check_folder_write_permissions(
+                &org_id,
+                &user_email.user_id,
+                "alert_folders",
+                folder,
+            )
+            .await,
+            "Unauthorized Access",
+        )
     {
-        return MetaHttpResponse::forbidden("Unauthorized Access");
+        return res;
     }
     #[cfg(feature = "enterprise")]
     if let Err(resp) = guard_create(&org_id, &user_email.user_id, &req).await {
         return resp;
     }
     match anomaly_service::create_config(&org_id, req).await {
-        Ok(config) => MetaHttpResponse::json(config),
+        Ok(created) => {
+            let id = created["anomaly_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let object_type = config::meta::audit::ObjectType::AnomalyDetection;
+            config::meta::audit::AuditChange::created(object_type, id)
+                .attach(MetaHttpResponse::json(created))
+        }
         Err(e) => create_error(e),
     }
 }
@@ -683,10 +697,18 @@ pub async fn update_config(
     // An update carrying a folder_id is also a move, so the destination needs its own check.
     #[cfg(feature = "enterprise")]
     if let Some(folder) = req.folder_id.as_deref().filter(|f| !f.is_empty())
-        && !check_folder_write_permissions(&org_id, &user_email.user_id, "alert_folders", folder)
-            .await
+        && let Err(res) = openobserve_core::authz::unavailable::require_permission(
+            openobserve_core::auth::try_check_folder_write_permissions(
+                &org_id,
+                &user_email.user_id,
+                "alert_folders",
+                folder,
+            )
+            .await,
+            "Unauthorized Access",
+        )
     {
-        return MetaHttpResponse::forbidden("Unauthorized Access");
+        return res;
     }
     #[cfg(feature = "enterprise")]
     if let Err(resp) = guard_update(&org_id, &anomaly_id, &user_email.user_id, &req).await {

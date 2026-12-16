@@ -1019,8 +1019,6 @@ pub struct UpdateStreamSettings {
     #[serde(default)]
     pub extended_retention_days: UpdateSettingsWrapper<TimeRange>,
     #[serde(default)]
-    pub index_original_data: Option<bool>,
-    #[serde(default)]
     pub index_all_values: Option<bool>,
     #[serde(default)]
     pub pattern_associations: UpdateSettingsWrapper<PatternAssociation>,
@@ -1210,8 +1208,6 @@ pub struct StreamSettings {
     )]
     pub partition_time_level: StreamPartitionTimeLevel,
     #[serde(default)]
-    pub index_original_data: bool,
-    #[serde(default)]
     pub index_all_values: bool,
     #[serde(default)]
     pub enable_distinct_fields: bool,
@@ -1250,7 +1246,6 @@ impl Default for StreamSettings {
             index_updated_at: 0,
             index_fields_updated_at: Default::default(),
             extended_retention_days: Vec::new(),
-            index_original_data: false,
             index_all_values: false,
             enable_distinct_fields: true,
             enable_log_patterns_extraction: false,
@@ -1273,7 +1268,7 @@ impl StreamSettings {
         if self.is_llm_stream {
             columns.push(crate::O2_INGEST_TS_COL_NAME.to_string());
         }
-        if self.store_original_data || self.index_original_data {
+        if self.store_original_data {
             columns.push(crate::ID_COL_NAME.to_string());
             columns.push(crate::ORIGINAL_DATA_COL_NAME.to_string());
         }
@@ -1327,7 +1322,6 @@ impl Serialize for StreamSettings {
             state.skip_field("index_fields_updated_at")?;
         }
         state.serialize_field("extended_retention_days", &self.extended_retention_days)?;
-        state.serialize_field("index_original_data", &self.index_original_data)?;
         state.serialize_field("index_all_values", &self.index_all_values)?;
         state.serialize_field("enable_distinct_fields", &self.enable_distinct_fields)?;
         state.serialize_field(
@@ -1499,11 +1493,6 @@ impl From<&str> for StreamSettings {
             }
         }
 
-        let index_original_data = settings
-            .get("index_original_data")
-            .and_then(Value::as_bool)
-            .unwrap_or_default();
-
         let index_all_values = settings
             .get("index_all_values")
             .and_then(Value::as_bool)
@@ -1559,7 +1548,6 @@ impl From<&str> for StreamSettings {
             index_updated_at,
             index_fields_updated_at,
             extended_retention_days,
-            index_original_data,
             index_all_values,
             enable_distinct_fields,
             enable_log_patterns_extraction,

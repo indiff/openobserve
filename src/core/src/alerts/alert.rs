@@ -73,7 +73,7 @@ use svix_ksuid::Ksuid;
 #[cfg(test)]
 use crate::alerts::notifications::{apply_custom_template, render, resolve_content};
 #[cfg(feature = "enterprise")]
-use crate::auth::{check_folder_write_permissions, check_permissions};
+use crate::auth::{try_check_folder_write_permissions, try_check_permissions};
 use crate::{
     alerts::{
         QueryConditionExt, build_sql,
@@ -294,6 +294,10 @@ pub enum AlertError {
     #[error("Permission denied")]
     PermissionDenied,
 
+    /// OpenFGA could not answer a permission check; a 503, never a refusal.
+    #[error("{0}")]
+    AuthzUnavailable(crate::authz::unavailable::AuthzUnavailable),
+
     #[error("User not found")]
     UserNotFound,
 
@@ -392,6 +396,28 @@ pub enum AlertError {
     FieldNotFound { field: String, stream_name: String },
     #[error("{reason}")]
     JiraDestinationNotSupported { destination: String, reason: String },
+    /// A real-time alert starts no AutoResolve, so the edit waits until its links are removed.
+    #[error(
+        "A real-time alert cannot start an AutoResolve. Remove its AutoResolves first: {names}."
+    )]
+    RealtimeAlertStartsAutoResolves { names: String },
+    /// An incident takes one run, so an alert that opens incidents starts one AutoResolve.
+    #[error(
+        "{names} already start when this alert fires. An alert that opens incidents can start only one AutoResolve."
+    )]
+    IncidentAlertStartsAutoResolves { names: String },
+}
+
+impl AlertError {
+    /// A name for the refusal that stays the same when its sentence is reworded, so a client can
+    /// branch on it; the same words a refused AutoResolve link answers with.
+    pub fn reason(&self) -> Option<&'static str> {
+        match self {
+            Self::RealtimeAlertStartsAutoResolves { .. } => Some("realtime_alert"),
+            Self::IncidentAlertStartsAutoResolves { .. } => Some("second_automatic"),
+            _ => None,
+        }
+    }
 }
 
 /// What a manual trigger did: sent, with its messages, or held by an active downtime.
@@ -1598,7 +1624,9 @@ pub async fn move_to_folder<C: ConnectionTrait + TransactionTrait>(
 ) -> Result<(), AlertError> {
     #[cfg(feature = "enterprise")]
     if get_openfga_config().enabled
-        && !check_folder_write_permissions(org_id, _user_id, "alert_folders", dst_folder_id).await
+        && !try_check_folder_write_permissions(org_id, _user_id, "alert_folders", dst_folder_id)
+            .await
+            .map_err(AlertError::AuthzUnavailable)?
     {
         return Err(AlertError::PermissionDenied);
     }
@@ -1614,7 +1642,7 @@ pub async fn move_to_folder<C: ConnectionTrait + TransactionTrait>(
 
         #[cfg(feature = "enterprise")]
         if get_openfga_config().enabled
-            && !check_permissions(
+            && !try_check_permissions(
                 &alert_id.to_string(),
                 org_id,
                 _user_id,
@@ -1626,6 +1654,7 @@ pub async fn move_to_folder<C: ConnectionTrait + TransactionTrait>(
                 false,
             )
             .await
+            .map_err(AlertError::AuthzUnavailable)?
         {
             return Err(AlertError::PermissionDenied);
         }
@@ -1732,13 +1761,13 @@ pub async fn update_where<C: ConnectionTrait + TransactionTrait>(
 
     let slo_effect =
         prepare_alert(org_id, &stream_name, &alert_name, &mut alert, false, false).await?;
-    let was_enabled = match alert.id {
-        Some(id) => get_by_id(conn, org_id, id)
-            .await
-            .ok()
-            .map(|(_, a)| a.enabled),
+    let stored = match alert.id {
+        Some(id) => get_by_id(conn, org_id, id).await.ok().map(|(_, a)| a),
         None => None,
     };
+    #[cfg(feature = "enterprise")]
+    crate::autoresolve::alert_edit::check(conn, org_id, stored.as_ref(), &alert).await?;
+    let was_enabled = stored.map(|a| a.enabled);
     // Checked before the side effects below too, so a lost save changes nothing.
     if let (Some(id), Some(expected)) = (alert.id, unchanged.as_ref())
         && edit_version(conn, org_id, id).await? != expected.written_us
@@ -2068,6 +2097,8 @@ async fn after_row_deleted(org_id: &str, alert_id_str: &str) {
     if let Err(e) = infra::table::alert_acks::delete_by_alert(org_id, &alert_id_str).await {
         log::warn!("failed to delete alert acks for {alert_id_str}: {e}");
     }
+    #[cfg(feature = "enterprise")]
+    crate::autoresolve::analysis_wait::on_alert_stopped(org_id, &alert_id_str, true);
     let cleared = crate::alerts::lifecycle::deleted_clears(
         &firing,
         config::utils::time::now_micros(),
@@ -2768,7 +2799,8 @@ pub async fn enable_by_id<C: ConnectionTrait + TransactionTrait>(
     alert_id: Ksuid,
     should_enable: bool,
 ) -> Result<(), AlertError> {
-    let Some((_, mut alert)) = db::alerts::alert::get_by_id(conn, org_id, alert_id).await? else {
+    // The row, not the cache: a cache behind a just-made change would write its old fields back.
+    let Some((_, mut alert)) = table::alerts::get_by_id(conn, org_id, alert_id).await? else {
         return Err(AlertError::AlertNotFound);
     };
     alert.enabled = should_enable;
@@ -5038,7 +5070,7 @@ pub async fn listable_alert_folders(
         .map_or("afolder", |model| model.key);
     db::authz::listable_folders(org_id, user_id, folder_type)
         .await
-        .map_err(|err| AlertError::PermittedAlertsValidator(err.to_string()))
+        .map_err(permitted_alerts_error)
 }
 
 #[cfg(not(feature = "enterprise"))]
@@ -5083,7 +5115,7 @@ pub async fn permitted_alerts(
             Ok(Some(user)) => user.role,
             _ => return Err(AlertError::UserNotFound),
         };
-        let permitted = crate::authz::check_permissions(
+        let permitted = crate::authz::try_check_permissions(
             user_id,
             AuthExtractor {
                 org_id: org_id.to_string(),
@@ -5103,7 +5135,8 @@ pub async fn permitted_alerts(
             user_role,
             false,
         )
-        .await;
+        .await
+        .map_err(AlertError::AuthzUnavailable)?;
         if permitted {
             // The user has `GET` permission on the folder.
             // So, they will be able to see all the dashboards inside the folder.
@@ -5123,7 +5156,7 @@ pub async fn permitted_alerts(
         OFGA_MODELS.get("alerts").unwrap().key,
     )
     .await
-    .map_err(|err| AlertError::PermittedAlertsValidator(err.to_string()))?;
+    .map_err(permitted_alerts_error)?;
 
     // GET_INDIVIDUAL_FROM_ROLE ignores parents, so a read across folders must add folder grants.
     if folder_id.is_none()
@@ -5139,16 +5172,25 @@ pub async fn permitted_alerts(
         };
         let readable = folder_objects("GET")
             .await
-            .map_err(|err| AlertError::PermittedAlertsValidator(err.to_string()))?
+            .map_err(permitted_alerts_error)?
             .unwrap_or_default();
         let listable = folder_objects("LIST")
             .await
-            .map_err(|err| AlertError::PermittedAlertsValidator(err.to_string()))?
+            .map_err(permitted_alerts_error)?
             .unwrap_or_default();
         objects.extend(readable_folder_grants(org_id, readable, &listable));
     }
 
     Ok(permitted_objects)
+}
+
+/// A ListObjects error: an OpenFGA outage stays apart from a refusal.
+#[cfg(feature = "enterprise")]
+fn permitted_alerts_error(err: anyhow::Error) -> AlertError {
+    match crate::authz::unavailable::list_unavailable(&err) {
+        Some(outage) => AlertError::AuthzUnavailable(outage),
+        None => AlertError::PermittedAlertsValidator(err.to_string()),
+    }
 }
 
 #[cfg(test)]

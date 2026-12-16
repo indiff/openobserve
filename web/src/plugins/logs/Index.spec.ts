@@ -412,6 +412,27 @@ describe("Logs Index", async () => {
     );
   });
 
+  it("Should select only each stream's own interesting fields when converting several streams to SQL mode", async () => {
+    wrapper.vm.searchObj.data.stream.selectedStream = ["foo", "bar"];
+    wrapper.vm.searchObj.data.stream.selectedStreamFields = [
+      { name: "_timestamp", streams: ["foo", "bar"] },
+      { name: "shared", streams: ["foo", "bar"] },
+      { name: "foo_only", streams: ["foo"] },
+      { name: "bar_only", streams: ["bar"] },
+    ];
+    wrapper.vm.searchObj.data.stream.interestingFieldList = ["_timestamp", "foo_only", "bar_only"];
+    wrapper.vm.searchObj.meta.quickMode = true;
+    wrapper.vm.searchObj.data.query = "shared='x'";
+
+    await wrapper.vm.setQuery(true);
+    await flushPromises();
+
+    expect(wrapper.vm.searchObj.data.query).toBe(
+      "SELECT _timestamp,foo_only FROM \"foo\" WHERE shared = 'x'" +
+        " UNION ALL BY NAME SELECT _timestamp,bar_only FROM \"bar\" WHERE shared = 'x'",
+    );
+  });
+
   describe("search-job page crossing (4a §3.2.2, AC2.11)", () => {
     const prime = () => {
       const { searchObj } = wrapper.vm;
@@ -936,6 +957,26 @@ describe("Logs Index", async () => {
     updateUrlQueryParamsSpy.mockRestore();
   });
 
+  it("Should select only each stream's own interesting fields when quick mode is enabled for several streams", async () => {
+    wrapper.vm.searchObj.meta.quickMode = true;
+    wrapper.vm.searchObj.meta.sqlMode = true;
+    wrapper.vm.searchObj.data.stream.selectedStream = ["foo", "bar"];
+    wrapper.vm.searchObj.data.stream.selectedStreamFields = [
+      { name: "_timestamp", streams: ["foo", "bar"] },
+      { name: "foo_only", streams: ["foo"] },
+      { name: "bar_only", streams: ["bar"] },
+    ];
+    wrapper.vm.searchObj.data.stream.interestingFieldList = ["_timestamp", "foo_only", "bar_only"];
+    wrapper.vm.searchObj.data.query = 'SELECT * FROM "foo" UNION ALL BY NAME SELECT * FROM "bar"';
+
+    await wrapper.vm.handleQuickModeChange();
+    await flushPromises();
+
+    expect(wrapper.vm.searchObj.data.query).toBe(
+      'SELECT _timestamp,foo_only FROM "foo" UNION ALL BY NAME SELECT _timestamp,bar_only FROM "bar"',
+    );
+  });
+
   it("Should quote only reserved newly added interesting fields after enabling quick mode in SQL mode", async () => {
     wrapper.vm.searchObj.meta.sqlMode = true;
     wrapper.vm.searchObj.meta.quickMode = true;
@@ -1196,6 +1237,105 @@ describe("Logs Index", async () => {
     } finally {
       (config as any).isCloud = originalIsCloud;
     }
+  });
+
+  describe("search by field", () => {
+    const request = {
+      streams: ["app", "nginx"],
+      conditions: [{ field: "status", op: "eq" as const, value: "500", numeric: true }],
+    };
+
+    beforeEach(() => {
+      (analytics as any).track = vi.fn();
+      streamChangeCalls.length = 0;
+      wrapper.vm.searchObj.meta.sqlMode = false;
+      wrapper.vm.searchObj.meta.logsVisualizeToggle = "logs";
+      wrapper.vm.searchObj.data.stream.addToFilter = "";
+      wrapper.vm.searchObj.data.query = "";
+      wrapper.vm.searchObj.data.editorValue = "";
+    });
+
+    let querySelection: unknown;
+    beforeEach(() => {
+      querySelection = store.state.zoConfig.query_on_stream_selection;
+    });
+    afterEach(() => {
+      store.state.zoConfig.query_on_stream_selection = querySelection;
+      wrapper.vm.searchObj.meta.sqlMode = false;
+      wrapper.vm.searchObj.meta.sqlModeManualTrigger = false;
+      wrapper.vm.searchObj.loading = false;
+      wrapper.vm.searchObj.data.stream.selectedStream = [];
+      wrapper.vm.searchObj.data.queryResults = { hits: [] };
+      wrapper.vm.searchObj.data.query = "";
+      wrapper.vm.searchObj.data.editorValue = "";
+    });
+
+    it("selects the streams, adds the conditions as a filter and runs once", async () => {
+      const searchBar = { handleRunQueryFn: vi.fn(), setSqlMode: vi.fn() };
+      wrapper.vm.searchBarRef = searchBar as any;
+
+      await wrapper.vm.onSearchField(request);
+
+      expect(wrapper.vm.searchObj.data.stream.selectedStream).toEqual(["app", "nginx"]);
+      expect(streamChangeCalls).toEqual([["", { origin: "selector" }]]);
+      expect(wrapper.vm.searchObj.data.query).toContain("status = 500");
+      expect(searchBar.setSqlMode).not.toHaveBeenCalled();
+      expect(searchBar.handleRunQueryFn).toHaveBeenCalledTimes(1);
+    });
+
+    it("runs the SQL view's query verbatim in SQL mode", async () => {
+      store.state.zoConfig.query_on_stream_selection = true;
+      const searchBar = {
+        handleRunQueryFn: vi.fn(),
+        setSqlMode: vi.fn((on: boolean) => {
+          wrapper.vm.searchObj.meta.sqlMode = on;
+        }),
+      };
+      wrapper.vm.searchBarRef = searchBar as any;
+      const sql = `SELECT *\nFROM "app"\nWHERE status = 500`;
+
+      await wrapper.vm.onSearchField({ ...request, streams: ["app"], sql });
+
+      expect(searchBar.setSqlMode).toHaveBeenCalledWith(true);
+      expect(streamChangeCalls).toEqual([[sql, { origin: "selector" }]]);
+      expect(wrapper.vm.searchObj.data.query).not.toContain("status = 500");
+      expect(searchBar.handleRunQueryFn).toHaveBeenCalledTimes(1);
+    });
+
+    it("falls back to a filter when the page refuses SQL mode", async () => {
+      const searchBar = { handleRunQueryFn: vi.fn(), setSqlMode: vi.fn() };
+      wrapper.vm.searchBarRef = searchBar as any;
+
+      await wrapper.vm.onSearchField({ ...request, sql: 'SELECT * FROM "app"' });
+
+      expect(streamChangeCalls).toEqual([["", { origin: "selector" }]]);
+      expect(wrapper.vm.searchObj.data.query).toContain("status = 500");
+      expect(searchBar.handleRunQueryFn).toHaveBeenCalledTimes(1);
+    });
+
+    it("tracks the run only after it ends without an error", async () => {
+      wrapper.vm.searchBarRef = { handleRunQueryFn: vi.fn(), setSqlMode: vi.fn() } as any;
+      wrapper.vm.searchObj.data.errorMsg = "";
+
+      await wrapper.vm.onSearchField(request);
+      expect((analytics as any).track).not.toHaveBeenCalledWith(
+        "logs_field_search_run",
+        expect.anything(),
+      );
+
+      wrapper.vm.searchObj.data.queryResults = { hits: [{ status: 500 }] };
+      wrapper.vm.searchObj.loading = true;
+      await flushPromises();
+      wrapper.vm.searchObj.loading = false;
+      await flushPromises();
+
+      expect((analytics as any).track).toHaveBeenCalledWith("logs_field_search_run", {
+        mode: "builder",
+        has_results: true,
+        conditions: 1,
+        streams: 2,
+      });
+    });
   });
 
   describe("paging analytics", () => {
@@ -1871,6 +2011,9 @@ describe("Logs Index", async () => {
     };
 
     const dashboard = () => wrapper.findComponent({ name: "LogsDrillDown" });
+    // Turning SQL mode off requests a grid run. With no server its search fails at once, and
+    // that run ending brings the panels back, so these tests hold it open.
+    const holdGridRuns = () => wrapper.vm.autoRun.setExecutors({ logs: vi.fn() });
 
     it("turns the top run button into Cancel query while Drill down analyses, and cancels it", async () => {
       await enterDrillDown();
@@ -2492,6 +2635,7 @@ describe("Logs Index", async () => {
     it("drops the old panels once SQL mode is turned off and the query is cleared", async () => {
       await enterDrillDown();
       expect(dashboard().exists()).toBe(true);
+      holdGridRuns();
       const { searchObj } = wrapper.vm;
       searchObj.meta.liveMode = false;
       searchObj.shouldIgnoreWatcher = false;
@@ -2515,6 +2659,7 @@ describe("Logs Index", async () => {
 
     it("brings the panels back when the next run finishes", async () => {
       await enterDrillDown();
+      holdGridRuns();
       const { searchObj } = wrapper.vm;
       searchObj.meta.liveMode = false;
       searchObj.shouldIgnoreWatcher = false;
@@ -2537,6 +2682,7 @@ describe("Logs Index", async () => {
 
     it("keeps the panels dropped when a search finished on another tab before SQL mode was turned off", async () => {
       await enterDrillDown();
+      holdGridRuns();
       const { searchObj } = wrapper.vm;
       searchObj.meta.liveMode = false;
       searchObj.shouldIgnoreWatcher = false;
@@ -2561,6 +2707,7 @@ describe("Logs Index", async () => {
 
     it("drops the old panels when SQL mode is turned off on another tab, before Drill down opens", async () => {
       await enterDrillDown();
+      holdGridRuns();
       const { searchObj } = wrapper.vm;
       searchObj.meta.liveMode = false;
       searchObj.shouldIgnoreWatcher = false;

@@ -57,7 +57,8 @@ use o2_enterprise::enterprise::{
 };
 use openobserve_api_common::extractors::Headers;
 use openobserve_core::{
-    auth::{UserEmail, check_permissions, is_ofga_object_visible},
+    auth::{UserEmail, is_ofga_object_visible, try_check_permissions},
+    authz::unavailable::{AuthzUnavailable, SITE_PERMISSION_CHECK, unavailable_response},
     autoresolve::approve::{APPROVE_OBJECT_TYPE, permitted_connections, rbac_on},
 };
 use serde::{Deserialize, Serialize};
@@ -103,7 +104,7 @@ pub struct ToolsetPatch {
 }
 
 /// `POST /api/{org_id}/ai/toolsets/{id}/test`; `error.message` is a fixed sentence.
-#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ToolsetTestResult {
     pub ok: bool,
     pub duration_ms: u64,
@@ -111,7 +112,7 @@ pub struct ToolsetTestResult {
     pub error: Option<ToolsetTestError>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ToolsetTestError {
     pub code: String,
     pub message: String,
@@ -218,7 +219,7 @@ impl ToolsetUse {
 }
 
 /// Body of `_discover`: an unsaved config, or a saved toolset by `id` with unsaved `overrides`.
-#[derive(Default, Deserialize, utoipa::ToSchema)]
+#[derive(Default, Deserialize)]
 pub struct DiscoverRequest {
     #[serde(default)]
     pub id: Option<String>,
@@ -239,7 +240,7 @@ pub struct DiscoverRequest {
     pub timeout_seconds: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Serialize)]
 pub struct DiscoverResponse {
     pub tools: Vec<DiscoveredTool>,
 }
@@ -689,9 +690,19 @@ pub async fn get(
         Ok(Some(t)) => {
             let mut toolsets = [ToolsetResponse::from_toolset(t)];
             flag_renames(&org_id, &mut toolsets).await;
-            let writer = toolsets[0].kind == ToolsetKind::Mcp
-                && may_on_every_toolset(&org_id, &user_email.user_id, "PUT").await;
-            hide_mcp_urls(&org_id, &user_email.user_id, &mut toolsets, writer).await;
+            let writer = if toolsets[0].kind == ToolsetKind::Mcp {
+                match may_on_every_toolset(&org_id, &user_email.user_id, "PUT").await {
+                    Ok(writer) => writer,
+                    Err(err) => return unavailable_response(SITE_PERMISSION_CHECK, err),
+                }
+            } else {
+                false
+            };
+            if let Err(err) =
+                hide_mcp_urls(&org_id, &user_email.user_id, &mut toolsets, writer).await
+            {
+                return unavailable_response(SITE_PERMISSION_CHECK, err);
+            }
             let [toolset] = toolsets;
             Json(toolset).into_response()
         }
@@ -758,11 +769,21 @@ pub async fn list(
     };
     let permitted = match permitted_connections(&org_id, &user_email.user_id, permission).await {
         Ok(permitted) => permitted,
-        Err(e) => return MetaHttpResponse::forbidden(e),
+        Err(e) => return openobserve_core::authz::unavailable::list_error_response(&e),
     };
-    let writer = may_on_every_toolset(&org_id, &user_email.user_id, "PUT").await;
+    let writer = match may_on_every_toolset(&org_id, &user_email.user_id, "PUT").await {
+        Ok(writer) => writer,
+        Err(err) => return unavailable_response(SITE_PERMISSION_CHECK, err),
+    };
     // Without RBAC the gate above already admitted only admins.
-    let can_create = !rbac_on() || may_on_every_toolset(&org_id, &user_email.user_id, "POST").await;
+    let can_create = if rbac_on() {
+        match may_on_every_toolset(&org_id, &user_email.user_id, "POST").await {
+            Ok(can_create) => can_create,
+            Err(err) => return unavailable_response(SITE_PERMISSION_CHECK, err),
+        }
+    } else {
+        true
+    };
     if list_refused(permission, permitted.as_deref(), can_create) {
         return error::permission_denied("No permission to list toolsets");
     }
@@ -782,7 +803,11 @@ pub async fn list(
                 can_create,
             };
             flag_renames(&org_id, &mut res.toolsets).await;
-            hide_mcp_urls(&org_id, &user_email.user_id, &mut res.toolsets, writer).await;
+            if let Err(err) =
+                hide_mcp_urls(&org_id, &user_email.user_id, &mut res.toolsets, writer).await
+            {
+                return unavailable_response(SITE_PERMISSION_CHECK, err);
+            }
             Json(res).into_response()
         }
         Err(e) => MetaHttpResponse::internal_error(e),
@@ -974,37 +999,6 @@ pub async fn patch(
     }
 }
 
-#[utoipa::path(
-    post,
-    path = "/{org_id}/ai/toolsets/{id}/test",
-    context_path = "/api",
-    tag = "AI",
-    operation_id = "TestAiToolset",
-    summary = "Check that an Autobot toolset works",
-    description = "Needs Update on the toolset; without role-based access, org admins and root \
-                   only. An MCP toolset is asked to list its tools with \
-                   its stored credentials; a skill toolset has its configuration \
-                   checked, since only Autobot runs it. Creates no chat, spends no \
-                   credit and never returns a secret or the server's own text: \
-                   `error.message` is a fixed sentence and every network failure is the \
-                   same `failed` with `duration_ms: 0`. The URL must not resolve to a \
-                   loopback, private, link-local, CGNAT or metadata address unless the \
-                   operator allows it with `ZO_SSRF_ALLOWED_CIDRS` / `ZO_SSRF_ALLOWED_HOSTS`; \
-                   no redirect is followed. The result becomes the toolset's status. At most \
-                   one test per toolset and one per user every 10 s on a node.",
-    params(
-        ("org_id" = String, Path, description = "Organization name"),
-        ("id" = String, Path, description = "Toolset id (KSUID)"),
-    ),
-    security(("Authorization" = [])),
-    responses(
-        (status = 200, description = "Test result", body = ToolsetTestResult, content_type = "application/json"),
-        (status = 403, description = "No Update on the toolset, or not an org admin without role-based access", content_type = "application/json"),
-        (status = 404, description = "Toolset not found", content_type = "application/json"),
-        (status = 429, description = "Tested moments ago (`rate_limited`)", content_type = "application/json"),
-    ),
-    extensions(("x-o2-ratelimit" = json!({"module": "AI", "operation": "create"})), ("x-o2-mcp" = json!({"enabled": false})))
-)]
 pub async fn test(
     Path((org_id, id)): Path<(String, String)>,
     Headers(user_email): Headers<UserEmail>,
@@ -1093,42 +1087,6 @@ pub async fn prebuilt(
 // Discover
 // ---------------------------------------------------------------------------
 
-#[utoipa::path(
-    post,
-    path = "/{org_id}/ai/toolsets/_discover",
-    context_path = "/api",
-    tag = "AI",
-    operation_id = "DiscoverAiToolsetTools",
-    summary = "List an MCP toolset's tools",
-    description = "Asks the MCP server, through the AI service, which tools it offers, \
-                   without saving anything. The body is either an unsaved config \
-                   (`name`, `url`, `headers`, `auth`, `timeout_seconds`; no secret may be `***`) or a \
-                   saved toolset's `id` with optional `overrides`, merged as a `PUT` would: \
-                   `***` keeps a stored secret unless a URL it is sent to changes. With OAuth \
-                   client credentials a token is requested first; `token_request_failed` carries the \
-                   token endpoint's `error` and `error_description`. A tool with \
-                   `name_too_long` has a full name `<toolset>_<tool>` no model is offered. \
-                   A saved toolset's `id` needs Update on it, an unsaved config needs Create; \
-                   without role-based access, org admins and root only. \
-                   Only available in enterprise deployments.",
-    params(
-        ("org_id" = String, Path, description = "Organization name"),
-    ),
-    request_body(
-        content = inline(DiscoverRequest),
-        description = "The MCP server to list",
-        content_type = "application/json",
-    ),
-    security(("Authorization" = [])),
-    responses(
-        (status = 200, description = "The server's tools", content_type = "application/json", body = DiscoverResponse),
-        (status = 400, description = "`{code, message}`: `url_refused`, `discovery_failed` or `token_request_failed`", content_type = "application/json"),
-        (status = 403, description = "No Update on the named toolset, no Create for an unsaved one, or not an org admin without role-based access", content_type = "application/json"),
-        (status = 404, description = "No MCP toolset with this id", content_type = "application/json"),
-        (status = 503, description = "`{code, message}`: `ai_service_unavailable` or `internal_secret_required`", content_type = "application/json"),
-    ),
-    extensions(("x-o2-ratelimit" = json!({"module": "AI", "operation": "update"})), ("x-o2-mcp" = json!({"enabled": false})))
-)]
 pub async fn discover(
     Path(org_id): Path<String>,
     Headers(user_email): Headers<UserEmail>,
@@ -1234,32 +1192,12 @@ pub(crate) async fn delete_toolset(org_id: String, id: String) -> Response {
         .into_response()
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Serialize)]
 pub struct ResyncResponse {
     /// Messages sent: one per replicated toolset, plus one per delete of the last 30 days.
     pub published: usize,
 }
 
-#[utoipa::path(
-    post,
-    path = "/{org_id}/ai/toolsets/_resync",
-    context_path = "/api",
-    tag = "AI",
-    operation_id = "ResyncAiToolsets",
-    summary = "Re-send the org's Autobot toolsets to the other regions",
-    description = "Republishes every toolset not marked \"this region only\", without secret \
-                   values, plus the deletes of the last 30 days, so a region that missed changes \
-                   catches up. Adds and updates only; never deletes a row another region lacks. \
-                   Only available in enterprise deployments with super cluster enabled.",
-    params(
-        ("org_id" = String, Path, description = "Organization name"),
-    ),
-    security(("Authorization" = [])),
-    responses(
-        (status = 200, description = "Messages sent", content_type = "application/json", body = ResyncResponse),
-    ),
-    extensions(("x-o2-ratelimit" = json!({"module": "AI", "operation": "update"})), ("x-o2-mcp" = json!({"enabled": false})))
-)]
 pub async fn resync(
     Path(org_id): Path<String>,
     Headers(user_email): Headers<UserEmail>,
@@ -1645,6 +1583,7 @@ async fn audit_discovery(
         delegated: None,
         fleet_id: None,
         target: None,
+        v2: Default::default(),
     })
     .await;
 }
@@ -1888,8 +1827,12 @@ fn permitted_page(
 }
 
 /// Whether the caller holds `verb` on the org-wide toolsets object: POST creates, PUT edits all.
-async fn may_on_every_toolset(org_id: &str, user_id: &str, verb: &str) -> bool {
-    check_permissions(
+async fn may_on_every_toolset(
+    org_id: &str,
+    user_id: &str,
+    verb: &str,
+) -> Result<bool, AuthzUnavailable> {
+    try_check_permissions(
         org_id,
         org_id,
         user_id,
@@ -1910,7 +1853,7 @@ async fn discover_refused(org_id: &str, user_id: &str, id: Option<&str>) -> Opti
     let holds_put = match id {
         // Self-parent: an org-wide Update grant counts for each toolset.
         Some(id) if rbac => {
-            check_permissions(
+            match try_check_permissions(
                 id,
                 org_id,
                 user_id,
@@ -1922,10 +1865,21 @@ async fn discover_refused(org_id: &str, user_id: &str, id: Option<&str>) -> Opti
                 true,
             )
             .await
+            {
+                Ok(holds) => holds,
+                Err(err) => return Some(unavailable_response(SITE_PERMISSION_CHECK, err)),
+            }
         }
         _ => false,
     };
-    let holds_post = rbac && id.is_none() && may_on_every_toolset(org_id, user_id, "POST").await;
+    let holds_post = if rbac && id.is_none() {
+        match may_on_every_toolset(org_id, user_id, "POST").await {
+            Ok(holds) => holds,
+            Err(err) => return Some(unavailable_response(SITE_PERMISSION_CHECK, err)),
+        }
+    } else {
+        false
+    };
     if may_discover(rbac, is_admin, id.is_some(), holds_put, holds_post) {
         return None;
     }
@@ -1943,9 +1897,9 @@ async fn hide_mcp_urls(
     user_id: &str,
     toolsets: &mut [ToolsetResponse],
     updates_every_toolset: bool,
-) {
+) -> Result<(), AuthzUnavailable> {
     if updates_every_toolset || !toolsets.iter().any(|t| t.kind == ToolsetKind::Mcp) {
-        return;
+        return Ok(());
     }
     let mcp: Vec<&mut ToolsetResponse> = toolsets
         .iter_mut()
@@ -1953,7 +1907,7 @@ async fn hide_mcp_urls(
         .collect();
     // An Update grant on one toolset alone lets its holder edit it, and a save sends the URL.
     let may_edit = futures::future::join_all(mcp.iter().map(|toolset| {
-        check_permissions(
+        try_check_permissions(
             &toolset.id,
             org_id,
             user_id,
@@ -1967,11 +1921,12 @@ async fn hide_mcp_urls(
     }))
     .await;
     for (toolset, may_edit) in mcp.into_iter().zip(may_edit) {
-        if may_edit {
+        if may_edit? {
             continue;
         }
         hide_mcp_url(toolset);
     }
+    Ok(())
 }
 
 #[cfg(test)]
