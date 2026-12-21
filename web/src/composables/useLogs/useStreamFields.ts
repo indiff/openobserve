@@ -906,6 +906,8 @@ export const useStreamFields = () => {
             align: "left",
             sortable: true,
             enableResizing: false,
+            // Keeps the row identifiable, and its severity bar in view, when the table scrolls sideways.
+            pinned: "left",
             meta: {
               closable: false,
               showWrap: false,
@@ -968,6 +970,7 @@ export const useStreamFields = () => {
             align: "left",
             sortable: true,
             enableResizing: false,
+            pinned: "left",
             meta: {
               closable: false,
               showWrap: false,

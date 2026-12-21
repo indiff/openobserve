@@ -85,7 +85,6 @@ pub struct Model {
     pub dedup_time_window_minutes: Option<i32>,
     pub dedup_config: Option<Json>,
     pub creates_incident: bool,
-    pub workflows: Json,
     pub pending_period_sec: i64,
     /// Send a recovery notification when this alert stops firing. NULL means
     /// the alert predates the feature, which is the same as `false`.
@@ -184,7 +183,6 @@ mod tests {
             dedup_time_window_minutes: None,
             dedup_config: None,
             creates_incident: false,
-            workflows: serde_json::json!(vec!["abc123"]),
             pending_period_sec: 0,
             notify_on_recovery: None,
             recovery_destinations: None,

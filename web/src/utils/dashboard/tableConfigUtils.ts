@@ -21,7 +21,7 @@
  * when new config options are added.
  */
 
-import { formatUnitValue, getUnitValue } from "./convertDataIntoUnitValue";
+import { clampDecimals, formatUnitValue, getUnitValue } from "./convertDataIntoUnitValue";
 import { toZonedTime } from "date-fns-tz";
 import { formatDate, isTimeSeries, isTimeStamp } from "./dateTimeUtils";
 import { getDataValue } from "./aliasUtils";
@@ -577,7 +577,7 @@ export const lookupDisplayedValueMapping = (
   const numValue =
     rawValue === null || rawValue === undefined || rawValue === "" ? NaN : Number(rawValue);
   if (!mapping && cache && !Number.isNaN(numValue)) {
-    const fixed = numValue.toFixed(decimals ?? 2);
+    const fixed = numValue.toFixed(clampDecimals(decimals));
     if (fixed !== String(rawValue)) {
       mapping = lookupValueMappingFull(fixed, cache);
     }
