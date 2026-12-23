@@ -566,6 +566,29 @@ async fn load_listed(
     tools_of(org, keys, chosen, permitted).await
 }
 
+/// The start's tools whose toolset the turn's grants still permit, so a restricted identity's
+/// first turn needs no second fetch; `keys` maps toolset id to the entry's name.
+fn permitted_loaded(
+    org: &str,
+    keys: &HashMap<String, String>,
+    loaded: Vec<McpEntry>,
+    permitted: &[String],
+) -> Result<Vec<McpEntry>, AutoResolveError> {
+    let mcps: Vec<McpEntry> = loaded
+        .into_iter()
+        .filter(|entry| {
+            keys.iter().any(|(id, key)| {
+                *key == entry.name
+                    && crate::ai_chat::grants::is_toolset_permitted(org, id, Some(permitted))
+            })
+        })
+        .collect();
+    if mcps.is_empty() {
+        return Err(AutoResolveError::NoConnections);
+    }
+    Ok(mcps)
+}
+
 /// The run's tools and the context extras, read once per turn; a planning turn also records
 /// which corrections it read, for the run page.
 async fn turn_inputs(
@@ -578,18 +601,10 @@ async fn turn_inputs(
     let keys = connection_keys(&run.org, listed.iter().map(|(id, ..)| id)).await?;
     // Each turn rechecks the run identity's GET, so a revoked grant drops its connection.
     let grants = crate::ai_chat::grants::turn_grants(&run.org, &run.turn_identity).await;
-    let mcps = match loaded {
-        Some(mcps) if grants.toolsets.is_none() => mcps,
-        _ => {
-            load_listed(
-                &run.org,
-                &listed,
-                &keys,
-                &run_ids,
-                grants.toolsets.as_deref(),
-            )
-            .await?
-        }
+    let mcps = match (loaded, grants.toolsets.as_deref()) {
+        (Some(mcps), None) => mcps,
+        (Some(mcps), Some(permitted)) => permitted_loaded(&run.org, &keys, mcps, permitted)?,
+        (None, permitted) => load_listed(&run.org, &listed, &keys, &run_ids, permitted).await?,
     };
     let permitted = planner_listable(run).await;
     let this_run = autoresolve_corrections::for_run(&run.org, &run.id).await?;
@@ -882,11 +897,12 @@ fn autoresolve_context(
     context
 }
 
-/// Where the turn looks for evidence: back from the alert's fire time, else from the run's start.
-/// A run on an alert looks back by the alert's period, whoever started it.
+/// Where the turn looks for evidence: back from the alert's fire time or, on a person's run on a
+/// case, its newest firing, else from the run's start; a run on an alert looks back by its period.
 fn turn_window(run: &RunRow) -> Value {
     let context = run.trigger_context.as_deref().map(json_or_text);
     let alert = context.as_ref().filter(|c| c["subject_type"] == "alert");
+    let person = run.trigger_kind == TriggerKind::Person.as_str();
     let look_back = match alert {
         Some(c) => {
             let period = c["condition"]["period_minutes"].as_i64().unwrap_or(0);
@@ -895,7 +911,9 @@ fn turn_window(run: &RunRow) -> Value {
         }
         None => RUN_LOOK_BACK_MINUTES,
     };
-    let fired = alert
+    let fired = context
+        .as_ref()
+        .filter(|_| alert.is_some() || person)
         .and_then(|c| c["fired_at_us"].as_i64())
         .filter(|at| *at > 0);
     let (anchor, anchor_us) = match fired {
@@ -1763,6 +1781,35 @@ mod tests {
         assert!(audits.is_empty(), "the planning turn fetches nothing again");
     }
 
+    #[test]
+    fn a_restricted_first_turn_keeps_only_the_permitted_loaded_tools() {
+        use crate::ai_chat::grants::TOOLSET_OBJECT_TYPE;
+        let keys = HashMap::from([
+            ("t-read".to_string(), "code-host".to_string()),
+            ("t-other".to_string(), "tickets".to_string()),
+        ]);
+        let entry = |name: &str| McpEntry {
+            name: name.to_string(),
+            ..Default::default()
+        };
+        let loaded = || vec![entry("code-host"), entry("tickets")];
+
+        let permitted = vec![format!("{TOOLSET_OBJECT_TYPE}:t-read")];
+        let kept = permitted_loaded(ORG, &keys, loaded(), &permitted).unwrap();
+        let names: Vec<&str> = kept.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["code-host"]);
+
+        let all = vec![format!("{TOOLSET_OBJECT_TYPE}:_all_{ORG}")];
+        assert_eq!(
+            permitted_loaded(ORG, &keys, loaded(), &all).unwrap().len(),
+            2
+        );
+
+        let none = vec![format!("{TOOLSET_OBJECT_TYPE}:t-gone")];
+        let got = permitted_loaded(ORG, &keys, loaded(), &none);
+        assert!(matches!(got, Err(AutoResolveError::NoConnections)));
+    }
+
     #[tokio::test]
     async fn a_turn_looks_back_from_the_alert_fire_or_the_run_start() {
         use TriggerKind::{Alert as A, Incident, Person};
@@ -1776,13 +1823,14 @@ mod tests {
         let (started, fired) = (9_000_000, Some(7_000));
         type Case = (&'static str, TriggerKind, Option<Value>, Option<i64>, i64);
         #[rustfmt::skip]
-        let cases: [Case; 7] = [
+        let cases: [Case; 8] = [
             ("short period", A, alert(5, fired), fired, 15),
             ("twice the period", A, alert(30, fired), fired, 60),
             ("long period", A, alert(90, fired), fired, 120),
             ("missing fired_at", A, alert(10, None), None, 20),
             ("person run", Person, None, None, 30),
             ("person run on an alert", Person, alert(30, None), None, 60),
+            ("person run on a case", Person, Some(json!({"fired_at_us": 7_000})), fired, 30),
             ("incident run", Incident, Some(json!({"subject_type": "incident"})), None, 30),
         ];
         let db = memory_db().await;

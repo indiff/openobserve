@@ -217,7 +217,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
               :size="toolbarToggleIconOnly ? 'sm' : 'md'"
               @click.stop="setSqlMode(!searchObj.meta.sqlMode)"
             />
-            <OIcon name="code" :size="toolbarToggleIconOnly ? 'xs' : 'sm'" class="shrink-0" />
+            <SqlIcon class="size-4 shrink-0" />
             <OTooltip :content="t('search.sqlModeLabel')" />
           </OButton>
 
@@ -342,7 +342,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
                 <span
                   class="rounded-default bg-section-header-bg text-text-secondary inline-flex h-7 w-7 shrink-0 items-center justify-center"
                 >
-                  <OIcon name="code" size="sm" />
+                  <SqlIcon class="size-4" />
                 </span>
               </template>
               {{ t("search.sqlModeLabel") }}
@@ -1931,12 +1931,7 @@ import histogram_svg from "../../assets/images/common/histogram_image.svg";
 import { allSelectionFieldsHaveAlias } from "@/utils/query/visualizationUtils";
 import { quoteSqlIdentifierIfNeeded } from "@/utils/query/sqlIdentifiers";
 import { isExplainQuery } from "@/utils/query/sqlUtils";
-import {
-  applyDownloadRange,
-  downloadRangeWindow,
-  partialDownloadReason,
-  sqlLimitOf,
-} from "@/utils/logs/downloadRange";
+import { applyDownloadRange, partialDownloadReason } from "@/utils/logs/downloadRange";
 import { isSchemaBackedField } from "@/utils/logs/interestingFields";
 import {
   appendConjunct,
@@ -1980,6 +1975,7 @@ import { buildSavedViewPayload } from "@/utils/logs/savedViewPayload";
 import { useSearchStream } from "@/composables/useLogs/useSearchStream";
 import useStreamFields from "@/composables/useLogs/useStreamFields";
 import OIcon from "@/lib/core/Icon/OIcon.vue";
+import SqlIcon from "@/components/icons/SqlIcon.vue";
 import OButtonGroup from "@/lib/core/Button/OButtonGroup.vue";
 import OToggleGroup from "@/lib/core/ToggleGroup/OToggleGroup.vue";
 import OToggleGroupItem from "@/lib/core/ToggleGroup/OToggleGroupItem.vue";
@@ -2042,6 +2038,7 @@ const loadQueryPlanDialog = () =>
 export default defineComponent({
   name: "ComponentSearchSearchBar",
   components: {
+    SqlIcon,
     AssistantSpark,
     OPageHeaderStatus,
     CreateAlertAction,
@@ -2145,14 +2142,9 @@ export default defineComponent({
         return;
       }
       const downloadQuery = this.searchObj.data.customDownloadQueryObj.query;
-      const plainSql =
-        this.searchObj.data.customDownloadQueryObj.encoding === "base64"
-          ? b64DecodeUnicode(downloadQuery.sql)
-          : downloadQuery.sql;
-      const sqlLimit = sqlLimitOf(this.fnParsedSQL(plainSql));
-      const rangeWindow = downloadRangeWindow(initNumber, this.downloadCustomRange, sqlLimit);
-      downloadQuery.from = rangeWindow.from;
-      downloadQuery.size = rangeWindow.size;
+      const from = Math.max(initNumber - 1, 0);
+      downloadQuery.from = from;
+      downloadQuery.size = this.downloadCustomRange;
       searchService
         .search(
           {
@@ -2166,9 +2158,9 @@ export default defineComponent({
           this.customDownloadDialog = false;
           const hits = applyDownloadRange(
             res.data.hits,
-            initNumber,
+            from,
             this.downloadCustomRange,
-            sqlLimit,
+            res.data.from,
           );
           const partialReason = partialDownloadReason(res.data);
           const partialMessage =

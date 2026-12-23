@@ -345,6 +345,7 @@ mod m20261231_000021_add_relay_min_protocol_to_push_relay_registration;
 mod m20261231_000022_retire_workflows;
 mod m20261231_000022_secret_store_integration;
 mod m20261231_000023_add_autoresolve_run_incident_index;
+mod m20261231_000024_add_row_labels_to_alert_incident_alerts;
 /// Shared body of the two `folder_id` migrations above; not a migration itself.
 mod workflow_folder_id;
 
@@ -1139,6 +1140,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261231_000022_retire_workflows::Migration),
             Box::new(m20261231_000022_secret_store_integration::Migration),
             Box::new(m20261231_000023_add_autoresolve_run_incident_index::Migration),
+            Box::new(m20261231_000024_add_row_labels_to_alert_incident_alerts::Migration),
         ]
     }
 }
@@ -1351,10 +1353,14 @@ mod tests {
         (207, "m20261231_000022_retire_workflows"),
         (208, "m20261231_000022_secret_store_integration"),
         (209, "m20261231_000023_add_autoresolve_run_incident_index"),
+        (
+            210,
+            "m20261231_000024_add_row_labels_to_alert_incident_alerts",
+        ),
 
 
-        (210, "m20261229_000001_add_dashboard_metric_last"),
-        (211, "m20261230_000001_add_dashboard_metric_step"),
+        (211, "m20261229_000001_add_dashboard_metric_last"),
+        (212, "m20261230_000001_add_dashboard_metric_step"),
     ];
 
     // Two branches that each claim the next version merge cleanly, so a reused number must fail
